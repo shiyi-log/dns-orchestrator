@@ -1,5 +1,5 @@
 export type RecordType = 'A' | 'AAAA' | 'CNAME' | 'MX' | 'TXT' | 'NS' | 'SRV' | 'CAA'
-export type RecordStatus = 'active' | 'pending' | 'error'
+export type RecordStatus = 'active' | 'pending' | 'error' | 'disabled'
 
 export interface DomainSummary {
   domain: string
@@ -23,6 +23,7 @@ export interface DNSRecord {
   flags?: number | null
   tag?: string | null
   status: RecordStatus
+  provider_fields?: Record<string, unknown>
 }
 
 export type RecordDraft = Omit<DNSRecord, 'id' | 'status'>
@@ -44,6 +45,7 @@ export interface ProviderMetadata {
   name: string
   implemented: boolean
   credential_fields: string[]
+  optional_credential_fields?: string[]
 }
 
 export interface ProviderAccountSummary {

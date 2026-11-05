@@ -2,17 +2,17 @@
 
 [![CI](https://github.com/shiyi-log/dns-orchestrator/actions/workflows/ci.yml/badge.svg)](https://github.com/shiyi-log/dns-orchestrator/actions/workflows/ci.yml)
 
-解析中枢是一个使用 Django、Django REST Framework、React 和 Vite 构建的多账号、多提供商 DNS 可视化管理台。GoDaddy 是当前已实现的首个 Provider，其他 Provider 通过统一适配器边界接入。
+解析中枢是一个使用 Django、Django REST Framework、React 和 Vite 构建的多账号、多提供商 DNS 可视化管理台，已接入 GoDaddy、Cloudflare、阿里云 DNS 和腾讯云 DNSPod。
 
 当前版本聚焦 DNS 记录管理：
 
 - 查看已接入 DNS 提供商账户中的域名和 DNS 记录；
-- 新增、修改、删除 A、AAAA、CNAME、MX、TXT、NS 等记录；
+- 新增、修改、删除 A、AAAA、CNAME、MX、TXT、NS、SRV、CAA 记录；
 - 表格优先的解析管理界面；
 - 展开式导航和当前域名上下文；
 - 提交前预览、成功提示、错误状态和本地操作记录；
-- 没有 PAT 时使用确定性的本地演示数据。
-- 支持多个 GoDaddy 账号、默认账号切换和加密 PAT 存储；Cloudflare、阿里云 DNS、腾讯云 DNS 已预留适配边界，第一阶段不会调用它们的真实 API。
+- GoDaddy 演示模式提供确定性的本地域名和记录；
+- 四个平台均支持多账号管理、连接验证、域名和记录分页读取、记录增删改、默认账号切换及加密凭证存储。
 
 ## 快速启动
 
@@ -38,13 +38,90 @@ npm install
 npm run dev
 ```
 
-打开 `http://localhost:5173`。默认演示模式会显示 `example.com` 和示例解析记录，不需要外部 Provider 凭证。
+打开 `http://localhost:5173`。默认 GoDaddy 演示账号会显示 `example.com` 和示例解析记录，不需要外部 Provider 凭证。`GODADDY_DEMO_MODE` 仅控制 GoDaddy；添加 Cloudflare、阿里云或腾讯云账号后会调用相应平台的真实 API。
 
 如果本机 npm 缓存权限异常，可以指定一个临时缓存目录：
 
 ```bash
 npm_config_cache=/tmp/dns-orchestrator-npm-cache npm install
 ```
+
+## Docker 部署
+
+Docker Compose 会构建 Django/Gunicorn 后端和 Nginx 前端容器。默认入口为 `http://localhost:8088`，API 由 Nginx 通过 `/api` 转发到后端；后端不映射到宿主机端口。SQLite 数据保存在命名卷中，容器重建不会清除账号和数据。
+
+首次启动前，在项目根目录创建 `.env`，设置持久的 Django 密钥和账号凭证加密密钥：
+
+```dotenv
+DJANGO_SECRET_KEY=替换为稳定的高熵随机值
+ACCOUNT_ENCRYPTION_KEY=替换为稳定的Fernet密钥
+DJANGO_DEBUG=false
+GODADDY_DEMO_MODE=true
+```
+
+可使用本地 Python 环境生成密钥：
+
+```bash
+uv run python -c 'from django.core.management.utils import get_random_secret_key; print(get_random_secret_key())'
+uv run python -c 'from cryptography.fernet import Fernet; print(Fernet.generate_key().decode())'
+```
+
+请将 `.env` 保存在安全位置并备份 `ACCOUNT_ENCRYPTION_KEY`。应用会用它解密数据库内已保存的提供商凭证；更换密钥前必须先完成凭证迁移，否则原凭证将无法解密。然后构建并启动：
+
+```bash
+docker compose up -d --build
+docker compose ps
+```
+
+默认只绑定本机回环地址。可在 `.env` 中设置 `DNS_PORT=8080`，将入口改为 `http://localhost:8080`。当前应用不提供用户登录鉴权；需要从公网访问时，应先通过具备访问控制的反向代理接入，不要直接暴露 Compose 入口。
+
+发布版本也会提供 GHCR 镜像。设置镜像前缀和版本后可拉取并启动预构建镜像：
+
+```dotenv
+DNS_IMAGE_PREFIX=ghcr.io/shiyi-log/dns-orchestrator
+DNS_VERSION=0.2.0
+```
+
+```bash
+docker compose pull
+docker compose up -d --no-build
+```
+
+GitHub Container Registry 中新建的镜像包默认可能为私有。若包尚未设为公开，请先用具备 `read:packages` 权限的个人访问令牌登录：
+
+```bash
+echo "$GHCR_TOKEN" | docker login ghcr.io -u GITHUB_USER --password-stdin
+```
+
+镜像包括 `${DNS_IMAGE_PREFIX}-backend:${DNS_VERSION}` 和 `${DNS_IMAGE_PREFIX}-frontend:${DNS_VERSION}`，发布支持 `linux/amd64` 与 `linux/arm64`。升级时先备份 SQLite 命名卷，并保持原有 `DJANGO_SECRET_KEY` 与 `ACCOUNT_ENCRYPTION_KEY` 不变。
+
+## 配置提供商账号
+
+在「账号管理」中选择「添加账号」，选择提供商并填写凭证，保存后执行连接验证。验证会读取可访问的域名；需要编辑 DNS 时，凭证还必须具备记录写入权限。首次启动前应设置稳定的 `ACCOUNT_ENCRYPTION_KEY`，并保留该密钥以便后续解密已保存的凭证。凭证由后端加密保存，账号列表不会返回凭证明文。
+
+| 提供商 | 凭证字段 | 权限要求 |
+| --- | --- | --- |
+| GoDaddy | `token`：PAT | 域名读取和 DNS 更新权限；兼容 `.env` 中的 `GODADDY_PAT`。 |
+| Cloudflare | `token`：API Token；`account_id`：可选，用于按账户筛选域名 | `Zone → Zone → Read`，以及 `Zone → DNS → Read` / `Edit`。DNS `Edit` 包含读取和列表操作。Token 的资源范围需包含要管理的域名。 |
+| 阿里云 DNS | `access_key_id`、`access_key_secret`：RAM 用户的 AccessKey | 查询可使用 `AliyunDNSReadOnlyAccess`；管理记录可使用 `AliyunDNSFullAccess`，或仅授权所需 DNS API 的自定义策略。 |
+| 腾讯云 DNSPod | `secret_id`、`secret_key`：腾讯云 API 密钥 | 查询可使用 `QcloudDNSPodReadOnlyAccess`；管理记录可使用 `QcloudDNSPodFullAccess`，也可通过 CAM 策略限制域名和操作。此处使用腾讯云密钥，不使用旧版 DNSPod `login_token`。 |
+
+阿里云适配器使用 `DescribeDomains`、`DescribeDomainRecords`、`DescribeDomainRecordInfo` 查询域名和记录，使用 `AddDomainRecord`、`UpdateDomainRecord`、`DeleteDomainRecord` 管理记录。腾讯云适配器使用 `DescribeDomainList`、`DescribeRecordList`、`DescribeRecord`、`CreateRecord`、`ModifyRecord`、`DeleteRecord`。配置自定义权限策略时应包含实际需要的动作；阿里云更新和删除记录前还需要读取记录详情，以核对记录所属域名。
+
+默认请求地址分别为 Cloudflare `https://api.cloudflare.com/client/v4`、阿里云 `https://alidns.aliyuncs.com`（API 版本 `2015-01-09`）和腾讯云 `https://dnspod.tencentcloudapi.com`（API 版本 `2021-03-23`）。阿里云使用 HMAC-SHA1 请求签名，腾讯云使用 TC3-HMAC-SHA256 签名。
+
+有关凭证和权限配置，参见 [Cloudflare API Token 指南](https://developers.cloudflare.com/fundamentals/api/get-started/create-token/)、[Cloudflare 域名查询权限](https://developers.cloudflare.com/api/resources/zones/methods/list/)、[阿里云 RAM 支持的服务和系统策略](https://www.alibabacloud.com/help/tc/ram/product-overview/services-that-work-with-ram)、[腾讯云 DNSPod 预设 CAM 策略](https://intl.cloud.tencent.com/ko/document/product/1295/76991)和[域名级 CAM 权限管理教程](https://cloud.tencent.com/document/product/302/105699)。
+
+## 记录填写说明
+
+- 主机记录使用 `@` 表示根域名，使用 `www` 等名称表示子域名。
+- MX 的记录值填写邮件服务器域名，优先级在单独字段中填写。
+- SRV 的记录值使用 `优先级 权重 端口 目标` 格式，例如 `10 5 443 target.example.com.`，主机记录可填写 `_sip._tcp`。
+- CAA 的记录值使用 `标记 标签 "值"` 格式，例如 `0 issue "letsencrypt.org"`。
+- Cloudflare 的 TTL `1` 表示自动，普通 TTL 支持 `60–86400` 秒；腾讯云支持 `1–604800` 秒，具体最小值取决于域名套餐；GoDaddy 和阿里云使用至少 `60` 秒的 TTL。套餐、记录类型和平台规则可能进一步限制可选范围。
+- 编辑记录时保留现有提供商设置，例如 Cloudflare 代理状态、阿里云解析线路和腾讯云 DNSPod 线路。界面展示的能力以当前提供商为准。
+
+读取请求遇到临时网络、限流或服务错误时最多重试一次；创建、修改和删除请求不自动重放，以避免重复写入。
 
 ## 接入真实 GoDaddy API
 
@@ -102,7 +179,7 @@ backend/
   app/                  # Provider 客户端、数据结构和演示数据
   accounts/             # Workspace、ProviderAccount、迁移和凭证仓储
   config/               # Django 配置、URL、WSGI/ASGI
-  providers/            # Provider Adapter、GoDaddy 实现和未来提供商边界
+  providers/            # 统一适配器及 GoDaddy、Cloudflare、阿里云、腾讯云实现
   dns_api/              # Django REST Framework API
   manage.py
 frontend/
@@ -121,19 +198,27 @@ uv run pytest tests -q
 uv run python backend/manage.py check
 uv run python backend/manage.py makemigrations --check --dry-run
 uv run python backend/manage.py migrate --check
+npm test --prefix frontend
 npm run build --prefix frontend
 ```
 
-当前验证覆盖本地演示模式和模拟 GoDaddy HTTP 响应；没有配置真实 PAT 时，不会宣称真实 GoDaddy 账号或生产域名已经验收。
+当前自动化验证覆盖本地演示模式、四个平台的模拟 HTTP 响应、阿里云和腾讯云请求签名、分页、错误处理以及记录增删改。没有配置真实平台凭证时，这些测试不代表真实账号和生产域名已经验收；本次实现验证未修改生产 DNS 记录。
 
-GitHub Actions 会在 pull request、`main` 分支推送和手动 dispatch 时运行同样的后端检查、pytest 和前端构建。CI 使用 `uv.lock` 和 `frontend/package-lock.json` 的锁定依赖，并缓存两套依赖目录。
+GitHub Actions CI 会在 pull request、`main` 分支推送和手动 dispatch 时运行 Django 检查与迁移检查、后端 pytest、前端单元测试与构建，并验证 Docker 镜像启动后的 API 和 SPA 响应。Python 3.9 与 3.12、Node.js 24 和锁定依赖均纳入检查。
 
 ### 发布流程
 
-`.github/workflows/release.yml` 是 GitHub Release CD 流程。推送符合当前项目版本的标签（例如 `pyproject.toml` 为 `0.1.0` 时使用 `v0.1.0`），或在 GitHub Actions 中手动输入同样的标签后，流程会先复用完整 CI，再构建前端静态文件，并发布包含源码、`frontend/dist` 和 SHA-256 校验文件的 GitHub Release。该流程只负责可审计的 GitHub Release 制品；生产服务器、容器镜像和 DNS 写入不属于当前仓库的发布目标。
+`.github/workflows/release.yml` 是 GitHub Release CD 流程。新版本需在 `pyproject.toml`、`uv.lock`、`frontend/package.json` 和 `frontend/package-lock.json` 中同步版本号，并将标签指向该版本对应的提交。标签格式为 `vMAJOR.MINOR.PATCH`，且必须与 Python 项目版本完全一致，例如版本 `0.2.0` 对应标签 `v0.2.0`。
+
+推送新版本标签后，CD 会先运行完整 CI；通过后构建并推送 `linux/amd64`、`linux/arm64` 的后端和前端 GHCR 镜像，再发布包含源码、`frontend/dist` 和 SHA-256 校验文件的 GitHub Release。也可在 GitHub Actions 中手动指定同一标签补发流程。发布只生成可审计的制品和容器镜像，不会部署到生产服务器，也不会写入 DNS。
+
+`CHANGELOG.md` 记录面向用户的版本变化。真实 DNS 提供商的凭证、权限和实际域名操作仍需在各平台完成独立验收；自动化测试使用模拟 API，不代表真实账号或生产域名已验收。
 
 ## 参考
 
 - [重装系统准备与恢复](docs/REINSTALL_PREP.md)
 - [GoDaddy API 文档](https://developer.godaddy.com/en/docs/api-users)
 - [GoDaddy DNS 管理文档](https://developer.godaddy.com/en/docs/api-users/domains/manage/dns)
+- [Cloudflare DNS API](https://developers.cloudflare.com/api/resources/dns/subresources/records/methods/create/)
+- [阿里云 DNS API 概览](https://help.aliyun.com/en/dns/api-alidns-2015-01-09-overview)
+- [腾讯云 DNSPod API 文档](https://cloud.tencent.com/document/product/1427)

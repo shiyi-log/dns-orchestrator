@@ -1,16 +1,30 @@
 import { useEffect, useMemo, useState } from 'react'
 import { api } from './api'
-import Sidebar from './components/Sidebar'
+import { resolveRecordSource } from './recordSource'
+import Sidebar, { type ViewKey } from './components/Sidebar'
 import RecordDrawer from './components/RecordDrawer'
 import RecordTable from './components/RecordTable'
 import AccountDrawer from './components/AccountDrawer'
 import AccountTable from './components/AccountTable'
-import type { DNSRecord, DomainSummary, ProviderAccountSummary, ProviderMetadata, RecordDraft, Zone } from './types'
+import Icon from './components/Icon'
+import { accountConnection, domainConnection } from './presentation'
+import type { ActivityEntry, DNSRecord, DomainSummary, ProviderAccountSummary, ProviderMetadata, RecordDraft, Zone } from './types'
+
+const viewTitles: Record<ViewKey, string> = {
+  overview: '运行概览',
+  domains: '域名',
+  records: '解析记录',
+  activity: '变更记录',
+  accounts: '账号管理',
+}
 
 export default function App() {
   const [domains, setDomains] = useState<DomainSummary[]>([])
   const [selectedDomain, setSelectedDomain] = useState('')
   const [records, setRecords] = useState<DNSRecord[]>([])
+  const [activity, setActivity] = useState<ActivityEntry[]>([])
+  const [activityLoading, setActivityLoading] = useState(false)
+  const [activityError, setActivityError] = useState('')
   const [search, setSearch] = useState('')
   const [typeFilter, setTypeFilter] = useState('ALL')
   const [loading, setLoading] = useState(true)
@@ -24,83 +38,134 @@ export default function App() {
   const [zones, setZones] = useState<Zone[]>([])
   const [selectedZone, setSelectedZone] = useState('')
   const [accountDrawerOpen, setAccountDrawerOpen] = useState(false)
-  const [accountView, setAccountView] = useState(false)
+  const [page, setPage] = useState<ViewKey>('records')
+  const [recordRevision, setRecordRevision] = useState(0)
 
-  const loadDomains = async () => {
-    const result = await api.listDomains()
-    setDomains(result)
-    if (!selectedDomain && result[0]) setSelectedDomain(result[0].domain)
-    return result
-  }
-
-  const loadAccounts = async () => {
-    const [accountResult, providerResult] = await Promise.all([api.listAccounts(), api.listProviders()])
-    setAccounts(accountResult)
-    setProviders(providerResult)
-    const next = accountResult.find((account) => account.is_default) ?? accountResult[0]
-    if (!selectedAccountId && next) setSelectedAccountId(next.id)
-    return accountResult
-  }
-
-  const loadAccountZones = async (accountId: string) => {
-    if (!accountId) return
-    const result = await api.listZones(accountId)
-    setZones(result)
-    setDomains(result.map((zone) => ({ domain: zone.name, status: zone.status, record_count: zone.record_count })))
-    if (!selectedZone && result[0]) {
-      setSelectedZone(result[0].name)
-      setSelectedDomain(result[0].name)
-    }
-    return result
-  }
-
-  const loadRecords = async (domain = selectedDomain) => {
-    if (!domain) return
-    setLoading(true)
-    setError('')
-    try {
-      setRecords(await api.listRecords(domain))
-    } catch (loadError) {
-      setError(loadError instanceof Error ? loadError.message : '读取解析记录失败')
-    } finally {
-      setLoading(false)
-    }
-  }
+  const source = resolveRecordSource(selectedAccountId, selectedZone, selectedDomain)
 
   useEffect(() => {
-    loadAccounts()
-      .then((result) => {
-        const next = result.find((account) => account.is_default) ?? result[0]
-        if (next) return loadAccountZones(next.id).then(() => undefined)
-        return loadDomains().then((domains) => { if (domains[0]) return loadRecords(domains[0].domain) })
+    let active = true
+    Promise.all([api.listAccounts(), api.listProviders()])
+      .then(async ([accountResult, providerResult]) => {
+        if (!active) return
+        setAccounts(accountResult)
+        setProviders(providerResult)
+        const next = accountResult.find((account) => account.is_default) ?? accountResult[0]
+        if (next) {
+          setSelectedAccountId(next.id)
+        } else {
+          const result = await api.listDomains()
+          if (active) {
+            setDomains(result)
+            setSelectedDomain(result[0]?.domain ?? '')
+            setLoading(false)
+          }
+        }
       })
-      .catch((loadError) => setError(loadError instanceof Error ? loadError.message : '读取域名失败'))
+      .catch((loadError) => {
+        if (active) {
+          setError(loadError instanceof Error ? loadError.message : '读取账号和域名失败')
+          setLoading(false)
+        }
+      })
+    return () => { active = false }
   }, [])
 
   useEffect(() => {
-    if (selectedAccountId) {
-      setSelectedZone('')
-      setZones([])
-      setRecords([])
-      loadAccountZones(selectedAccountId).catch((loadError) => setError(loadError instanceof Error ? loadError.message : '读取 Zone 失败'))
-    }
+    if (!selectedAccountId) return
+    let active = true
+    setSelectedZone('')
+    setZones([])
+    setRecords([])
+    setLoading(true)
+    api.listZones(selectedAccountId)
+      .then((result) => {
+        if (!active) return
+        setZones(result)
+        setDomains(result.map((zone) => ({ domain: zone.name, status: zone.status, record_count: zone.record_count })))
+        const next = result.find((zone) => zone.name === selectedDomain) ?? result[0]
+        setSelectedZone(next?.name ?? '')
+        setSelectedDomain(next?.name ?? '')
+        if (!next) setLoading(false)
+      })
+      .catch((loadError) => {
+        if (active) {
+          setDomains([])
+          setSelectedDomain('')
+          setError(loadError instanceof Error ? loadError.message : '读取 Zone 失败')
+          setLoading(false)
+        }
+      })
+    return () => { active = false }
   }, [selectedAccountId])
 
   useEffect(() => {
-    if (selectedAccountId && selectedZone) {
-      setLoading(true)
-      api.listAccountRecords(selectedAccountId, selectedZone).then(setRecords).catch((loadError) => setError(loadError instanceof Error ? loadError.message : '读取解析记录失败')).finally(() => setLoading(false))
+    let active = true
+    if (source.kind === 'none') {
+      setRecords([])
+      return () => { active = false }
     }
-  }, [selectedAccountId, selectedZone])
+    setLoading(true)
+    setRecords([])
+    setError('')
+    const request = source.kind === 'account'
+      ? api.listAccountRecords(source.accountId, source.zone)
+      : api.listRecords(source.domain)
+    request
+      .then((result) => { if (active) setRecords(result) })
+      .catch((loadError) => {
+        if (active) setError(loadError instanceof Error ? loadError.message : '读取解析记录失败')
+      })
+      .finally(() => { if (active) setLoading(false) })
+    return () => { active = false }
+  }, [source.kind, source.kind === 'account' ? source.accountId : '', source.kind === 'account' ? source.zone : '', source.kind === 'domain' ? source.domain : '', recordRevision])
 
   useEffect(() => {
-    if (selectedDomain) loadRecords(selectedDomain)
-  }, [selectedDomain])
+    if (page !== 'activity') return
+    let active = true
+    setActivityLoading(true)
+    setActivityError('')
+    api.listActivity()
+      .then((result) => { if (active) setActivity(result) })
+      .catch((loadError) => { if (active) setActivityError(loadError instanceof Error ? loadError.message : '读取变更记录失败') })
+      .finally(() => { if (active) setActivityLoading(false) })
+    return () => { active = false }
+  }, [page])
 
   const filteredRecords = useMemo(() => records.filter((record) => {
     const matchesSearch = `${record.name} ${record.data}`.toLowerCase().includes(search.toLowerCase())
     return matchesSearch && (typeFilter === 'ALL' || record.type === typeFilter)
   }), [records, search, typeFilter])
+
+  const selectedSummary = domains.find((domain) => domain.domain === selectedDomain)
+  const selectedAccount = accounts.find((account) => account.id === selectedAccountId)
+
+  const selectDomain = (domain: string) => {
+    setSelectedDomain(domain)
+    if (selectedAccountId) setSelectedZone(domain)
+    setPage('records')
+  }
+
+  const selectAccount = (accountId: string) => {
+    setSelectedAccountId(accountId)
+    setSelectedZone('')
+    setSelectedDomain('')
+    setZones([])
+    setDomains([])
+    setRecords([])
+    setError('')
+    setLoading(Boolean(accountId))
+  }
+
+  const refreshSummary = async () => {
+    if (selectedAccountId) {
+      const result = await api.listZones(selectedAccountId)
+      setZones(result)
+      setDomains(result.map((zone) => ({ domain: zone.name, status: zone.status, record_count: zone.record_count })))
+    } else {
+      setDomains(await api.listDomains())
+    }
+  }
 
   const openCreate = () => {
     setEditingRecord(null)
@@ -108,38 +173,39 @@ export default function App() {
   }
 
   const saveRecord = async (draft: RecordDraft) => {
-    if (selectedAccountId && selectedZone) {
-      if (editingRecord) await api.updateAccountRecord(selectedAccountId, selectedZone, editingRecord.id, draft)
-      else await api.createAccountRecord(selectedAccountId, selectedZone, draft)
-      setNotice(editingRecord ? '解析记录已更新' : '解析记录已新增')
-      const refreshed = await api.listAccountRecords(selectedAccountId, selectedZone)
-      setRecords(refreshed)
+    if (source.kind === 'none') throw new Error('请先选择可用的域名。')
+    if (source.kind === 'account') {
+      if (editingRecord) await api.updateAccountRecord(source.accountId, source.zone, editingRecord.id, draft)
+      else await api.createAccountRecord(source.accountId, source.zone, draft)
     } else if (editingRecord) {
-      await api.updateRecord(selectedDomain, editingRecord.id, draft)
-      setNotice('解析记录已更新')
+      await api.updateRecord(source.domain, editingRecord.id, draft)
     } else {
-      await api.createRecord(selectedDomain, draft)
-      setNotice('解析记录已新增')
+      await api.createRecord(source.domain, draft)
     }
-    await Promise.all([loadRecords(selectedDomain), loadDomains()])
+    setNotice(editingRecord ? '解析记录已更新' : '解析记录已新增')
+    setRecordRevision((revision) => revision + 1)
+    void refreshSummary().catch((refreshError) => setError(refreshError instanceof Error ? refreshError.message : '刷新域名摘要失败'))
     window.setTimeout(() => setNotice(''), 2600)
   }
 
   const deleteRecord = async (record: DNSRecord) => {
     if (!window.confirm(`确定删除 ${record.type} ${record.name} → ${record.data} 吗？`)) return
     try {
-      if (selectedAccountId && selectedZone) await api.deleteAccountRecord(selectedAccountId, selectedZone, record.id)
-      else await api.deleteRecord(selectedDomain, record.id)
-      setNotice('解析记录已删除')
-      await Promise.all([loadRecords(selectedDomain), loadDomains()])
-      window.setTimeout(() => setNotice(''), 2600)
+      if (source.kind === 'account') await api.deleteAccountRecord(source.accountId, source.zone, record.id)
+      else if (source.kind === 'domain') await api.deleteRecord(source.domain, record.id)
     } catch (deleteError) {
       setError(deleteError instanceof Error ? deleteError.message : '删除失败')
+      return
     }
+    setNotice('解析记录已删除')
+    setRecordRevision((revision) => revision + 1)
+    try {
+      await refreshSummary()
+    } catch (refreshError) {
+      setError(refreshError instanceof Error ? `记录已删除，但域名摘要刷新失败：${refreshError.message}` : '记录已删除，但域名摘要刷新失败')
+    }
+    window.setTimeout(() => setNotice(''), 2600)
   }
-
-  const selectedSummary = domains.find((domain) => domain.domain === selectedDomain)
-  const selectedAccount = accounts.find((account) => account.id === selectedAccountId)
 
   const refreshAccounts = async () => {
     const result = await api.listAccounts()
@@ -150,59 +216,145 @@ export default function App() {
   const createAccount = async (payload: Parameters<typeof api.createAccount>[0]) => {
     await api.createAccount(payload)
     await refreshAccounts()
-    setNotice('账号已验证并保存')
+    setNotice('账号已保存，可点击“验证连接”检查凭证')
     window.setTimeout(() => setNotice(''), 2600)
   }
 
-  const verifyAccount = async (account: ProviderAccountSummary) => { setAccounts((items) => items); const updated = await api.verifyAccount(account.id); setAccounts((items) => items.map((item) => item.id === updated.id ? updated : item)) }
-  const setDefaultAccount = async (account: ProviderAccountSummary) => { const updated = await api.setDefaultAccount(account.id); setAccounts((items) => items.map((item) => ({ ...item, is_default: item.id === updated.id }))); setSelectedAccountId(updated.id) }
-  const deleteAccount = async (account: ProviderAccountSummary) => { if (!window.confirm(`确定删除本地账号“${account.display_name}”吗？不会删除云端 DNS 数据。`)) return; await api.deleteAccount(account.id); const result = await api.listAccounts(); setAccounts(result); if (selectedAccountId === account.id) setSelectedAccountId(result[0]?.id ?? '') }
+  const verifyAccount = async (account: ProviderAccountSummary) => {
+    try {
+      const updated = await api.verifyAccount(account.id)
+      setAccounts((items) => items.map((item) => item.id === updated.id ? updated : item))
+      setNotice(`“${account.display_name}”验证完成`)
+      window.setTimeout(() => setNotice(''), 2600)
+    } catch (actionError) { setError(actionError instanceof Error ? actionError.message : '账号验证失败') }
+  }
+
+  const setDefaultAccount = async (account: ProviderAccountSummary) => {
+    try {
+      const updated = await api.setDefaultAccount(account.id)
+      setAccounts((items) => items.map((item) => ({ ...item, is_default: item.id === updated.id })))
+      if (selectedAccountId !== updated.id) selectAccount(updated.id)
+      setNotice(`“${account.display_name}”已设为默认账号`)
+      window.setTimeout(() => setNotice(''), 2600)
+    } catch (actionError) { setError(actionError instanceof Error ? actionError.message : '设置默认账号失败') }
+  }
+
+  const deleteAccount = async (account: ProviderAccountSummary) => {
+    if (!window.confirm(`确定删除本地账号“${account.display_name}”吗？不会删除云端 DNS 数据。`)) return
+    try {
+      await api.deleteAccount(account.id)
+      const result = await api.listAccounts()
+      setAccounts(result)
+      if (selectedAccountId === account.id) {
+        const next = result.find((item) => item.is_default) ?? result[0]
+        if (next) selectAccount(next.id)
+        else {
+          setSelectedAccountId('')
+          setSelectedZone('')
+          setZones([])
+          const nextDomains = await api.listDomains()
+          setDomains(nextDomains)
+          setSelectedDomain(nextDomains[0]?.domain ?? '')
+        }
+      }
+      setNotice('账号已从本地移除')
+      window.setTimeout(() => setNotice(''), 2600)
+    } catch (actionError) { setError(actionError instanceof Error ? actionError.message : '删除账号失败') }
+  }
+
+  const headingDescription: Record<ViewKey, string> = {
+    overview: '域名、连接与解析，一处掌握。',
+    domains: '从域名开始，连接你的每一项服务。',
+    records: '让每一个域名，准确抵达。',
+    activity: '每一次解析变更，都有迹可循。',
+    accounts: '连接 DNS 提供商，集中管理你的域名。',
+  }
+  const connection = accountConnection(selectedAccount?.status)
+  const providerName = providers.find((provider) => provider.id === selectedAccount?.provider)?.name ?? 'DNS 提供商'
+  const recordTypes = [...new Set(records.map((record) => record.type))]
+  const domainCards = (items: DomainSummary[]) => items.map((domain) => {
+    const state = domainConnection(domain.status)
+    return <button className="domain-card" type="button" key={domain.domain} onClick={() => selectDomain(domain.domain)}>
+      <div className="domain-card-top"><span className="domain-card-icon"><Icon name="globe" size={23} /></span><span className={`status-badge tone-${state.tone}`}><span className="status-dot" />{state.label}</span></div>
+      <strong className="domain-card-name">{domain.domain}</strong>
+      <span className="domain-card-provider">{providerName}</span>
+      <div className="domain-card-bottom"><span><strong>{domain.record_count}</strong> 条解析记录</span><span className="domain-card-open">管理解析<Icon name="arrow-right" size={16} /></span></div>
+    </button>
+  })
 
   return (
     <div className="app-shell">
-      <Sidebar domains={domains} selectedDomain={selectedDomain} onSelectDomain={setSelectedDomain} accounts={accounts} selectedAccountId={selectedAccountId} onSelectAccount={setSelectedAccountId} onManageAccounts={() => setAccountView(true)} onShowDns={() => setAccountView(false)} />
+      <Sidebar
+        domains={domains}
+        selectedDomain={selectedDomain}
+        onSelectDomain={selectDomain}
+        accounts={accounts}
+        selectedAccountId={selectedAccountId}
+        onSelectAccount={selectAccount}
+        activeView={page}
+        onSelectView={setPage}
+      />
       <main className="main-content">
         <header className="topbar">
-          <div className="breadcrumbs"><span>解析记录</span><span>/</span><strong>DNS 管理</strong></div>
-          <div className="account"><span>{selectedAccount?.display_name ?? '未选择账号'}</span><span className="avatar">{(selectedAccount?.display_name ?? 'S').slice(0, 1)}</span></div>
+          <div className="breadcrumbs"><Icon name="overview" size={16} /><span>工作区</span><Icon name="chevron-right" size={14} /><strong>{viewTitles[page]}</strong></div>
+          <div className="account"><span className={`connection-label tone-${connection.tone}`}><span className="status-dot" />{connection.label}</span><span className="topbar-divider" /><span>{selectedAccount?.display_name ?? '本地工作区'}</span><span className="avatar">{(selectedAccount?.display_name ?? 'D').slice(0, 1)}</span></div>
         </header>
 
-        {accountView ? <section className="page-heading"><div><h1>账号管理</h1><p>管理 DNS 提供商连接，并为多云适配器预留统一入口。</p></div><button className="primary-button" type="button" onClick={() => setAccountDrawerOpen(true)}>＋ 添加账号</button></section> : <section className="page-heading">
-          <div><h1>DNS 解析</h1><p>集中管理域名的 A、CNAME、MX、TXT 和其他解析记录。</p></div>
-          <button className="primary-button" type="button" onClick={openCreate}>＋ 新增记录</button>
-        </section>}
+        <div className="page-content">
+          <section className="page-heading">
+            <div><h1>{viewTitles[page]}</h1><p>{headingDescription[page]}</p></div>
+            {page === 'records' && <button className="primary-button" type="button" onClick={openCreate} disabled={source.kind === 'none'}><Icon name="plus" size={18} />新增记录</button>}
+            {page === 'accounts' && <button className="primary-button" type="button" onClick={() => setAccountDrawerOpen(true)}><Icon name="plus" size={18} />添加账号</button>}
+            {page === 'domains' && <span className="heading-count">共 {domains.length} 个域名</span>}
+          </section>
 
-        {accountView ? <section className="records-card account-view-card"><AccountTable accounts={accounts} providers={providers} onVerify={verifyAccount} onSetDefault={setDefaultAccount} onDelete={deleteAccount} /></section> : null}
+          {error && <div className="alert error page-alert" role="alert"><Icon name="info" size={18} /><span>{error}</span><button type="button" onClick={() => setError('')} aria-label="关闭错误提示"><Icon name="close" size={16} /></button></div>}
+          {notice && <div className="alert success page-alert" role="status"><Icon name="check" size={18} /><span>{notice}</span></div>}
 
-        {!accountView && <section className="stats-grid">
-          <div className="stat-card"><span>已连接域名</span><strong>{domains.length}</strong></div>
-          <div className="stat-card"><span>解析记录</span><strong>{records.length}</strong></div>
-          <div className="stat-card"><span>同步状态</span><strong className="green">正常</strong></div>
-          <div className="stat-card"><span>最近同步</span><strong>刚刚</strong></div>
-        </section>}
-
-        {!accountView && <section className="records-card">
-          <div className="toolbar">
-            <div className="toolbar-left">
-              <select className="domain-select" value={selectedDomain} onChange={(event) => setSelectedDomain(event.target.value)} aria-label="选择域名">
-                {domains.map((domain) => <option key={domain.domain}>{domain.domain}</option>)}
-              </select>
-              <input className="search-input" value={search} onChange={(event) => setSearch(event.target.value)} placeholder="⌕  搜索主机记录或值" />
-              <select className="filter-select" value={typeFilter} onChange={(event) => setTypeFilter(event.target.value)} aria-label="筛选记录类型">
-                <option value="ALL">类型：全部</option>
-                <option value="A">A</option><option value="AAAA">AAAA</option><option value="CNAME">CNAME</option>
-                <option value="MX">MX</option><option value="TXT">TXT</option><option value="NS">NS</option>
-              </select>
+          {page === 'records' && <section className="zone-panel" aria-label="当前域名概况">
+            <div className="zone-identity">
+              <span className="zone-icon"><Icon name="globe" size={30} /></span>
+              <div className="zone-copy"><span className="zone-label">当前管理域名</span><div className="zone-select-wrap"><select value={selectedDomain} onChange={(event) => selectDomain(event.target.value)} aria-label="选择域名" disabled={!domains.length}>{!domains.length && <option value="">尚未选择域名</option>}{domains.map((domain) => <option key={domain.domain} value={domain.domain}>{domain.domain}</option>)}</select><Icon name="chevron-down" size={18} /></div><span className="zone-provider"><Icon name="server" size={13} />{providerName}<span className="context-dot" />{selectedAccount?.display_name ?? '尚未连接账号'}</span></div>
             </div>
-            <div className="toolbar-right"><span className="sync-pill"><span />已同步</span><button className="icon-button" type="button" onClick={() => loadRecords()}>↻</button></div>
-          </div>
-          {error && <div className="alert error">{error}</div>}
-          {notice && <div className="alert success">{notice}</div>}
-          {loading ? <div className="loading">正在读取 {selectedDomain || '域名'} 的解析记录…</div> : <RecordTable records={filteredRecords} onEdit={(record) => { setEditingRecord(record); setDrawerOpen(true) }} onDelete={deleteRecord} />}
-          <div className="table-footer"><span>显示 <strong>{filteredRecords.length}</strong> / 共 {records.length} 条记录</span><span>数据来自 {selectedSummary?.domain ?? '当前提供商'}</span></div>
-        </section>}
+            <div className="zone-record-summary"><span className="zone-record-number">{loading ? '—' : records.length}<small>条解析记录</small></span><div className="type-distribution" aria-label="记录类型分布">{recordTypes.length ? recordTypes.map((type) => <span key={type} className={`distribution-segment type-${type.toLowerCase()}`} style={{ flex: records.filter((record) => record.type === type).length }} title={`${type}：${records.filter((record) => record.type === type).length} 条`} />) : <span className="distribution-segment" />}</div><span className="zone-types">{recordTypes.length ? recordTypes.join(' / ') : '选择域名后查看记录'}</span></div>
+          </section>}
+
+          {page === 'overview' && <>
+            <section className="overview-summary" aria-label="DNS 概况">
+              <div className="overview-main-stat"><span className="overview-stat-icon"><Icon name="globe" size={27} /></span><div><span>当前账号的域名</span><strong>{domains.length}<small>个</small></strong></div></div>
+              <div className="overview-stat"><span>已连接账号</span><strong>{accounts.filter((account) => account.status === 'active').length}<small> / {accounts.length}</small></strong></div>
+              <div className="overview-stat"><span>当前域名的记录</span><strong>{records.length}<small>条</small></strong></div>
+              <div className="overview-stat"><span>账号连接</span><strong className={`connection-text tone-${connection.tone}`}><span className="status-dot" />{connection.label}</strong></div>
+            </section>
+            <section className="overview-panel"><div className="section-heading"><div><h2>域名工作区</h2><p>选择一个域名，开始管理解析。</p></div><button className="text-button" type="button" onClick={() => setPage('domains')}>全部域名<Icon name="arrow-right" size={16} /></button></div><div className="domain-grid">{domainCards(domains.slice(0, 3))}</div>{domains.length === 0 && <div className="empty-state"><Icon name="globe" size={32} /><strong>从连接你的第一个账号开始</strong><span>连接 DNS 提供商后，你的域名会显示在这里。</span><button className="secondary-button" type="button" onClick={() => setPage('accounts')}>管理账号</button></div>}</section>
+            <div className="overview-bottom"><Icon name="shield" size={18} /><span>当前工作区的域名和解析记录按提供商账号独立管理。</span></div>
+          </>}
+
+          {page === 'domains' && <section className="domain-grid domain-grid-page" aria-label="域名列表">{domainCards(domains)}{domains.length === 0 && <div className="empty-state"><Icon name="globe" size={32} /><strong>还没有可管理的域名</strong><span>连接 DNS 提供商账号后，域名会显示在这里。</span><button className="secondary-button" type="button" onClick={() => setPage('accounts')}>去管理账号</button></div>}</section>}
+
+          {page === 'records' && <>
+            <section className="records-card">
+              <div className="records-heading"><div><h2>解析列表</h2><span className="count-badge">{records.length}</span></div><span className={`sync-pill ${error ? 'sync-error' : ''}`}><span className={`status-dot ${loading ? 'is-loading' : ''}`} />{loading ? '正在读取' : error ? '读取失败' : source.kind === 'none' ? '等待选择域名' : '已同步'}</span></div>
+              <div className="toolbar">
+                <div className="toolbar-left"><label className="search-wrap"><span className="sr-only">搜索主机记录或值</span><Icon name="search" size={18} /><input className="search-input" value={search} onChange={(event) => setSearch(event.target.value)} placeholder="搜索主机记录或记录值…" /></label><div className="filter-wrap"><Icon name="filter" size={16} /><select className="filter-select" value={typeFilter} onChange={(event) => setTypeFilter(event.target.value)} aria-label="筛选记录类型"><option value="ALL">全部类型</option><option value="A">A</option><option value="AAAA">AAAA</option><option value="CNAME">CNAME</option><option value="MX">MX</option><option value="TXT">TXT</option><option value="NS">NS</option><option value="SRV">SRV</option><option value="CAA">CAA</option></select><Icon className="select-chevron" name="chevron-down" size={14} /></div></div>
+                <button className="secondary-button refresh-button" type="button" onClick={() => setRecordRevision((revision) => revision + 1)} aria-label="刷新解析记录" disabled={loading || source.kind === 'none'}><Icon name="refresh" size={16} />刷新</button>
+              </div>
+              {loading ? <div className="loading" role="status"><span className="loading-spinner" />正在读取 {selectedDomain || '域名'} 的解析记录…</div> : error ? <div className="empty-state error-state"><Icon name="info" size={30} /><strong>暂时无法读取解析记录</strong><span>请检查账号连接，或点击刷新重新读取。</span></div> : <RecordTable records={filteredRecords} domain={selectedDomain} provider={selectedAccount?.provider} onEdit={(record) => { setEditingRecord(record); setDrawerOpen(true) }} onDelete={deleteRecord} />}
+              <div className="table-footer"><span>显示 <strong>{filteredRecords.length}</strong> 条，共 {records.length} 条记录</span><span><Icon name="shield" size={13} />数据来自 {providerName}</span></div>
+            </section>
+            <div className="workspace-note"><Icon name="info" size={16} /><p>DNS 变更通常需要一段时间传播，缓存时间取决于各记录的 TTL 设置。</p></div>
+          </>}
+
+          {page === 'activity' && <section className="records-card">
+            <div className="records-heading"><div><Icon name="activity" size={18} /><h2>操作历史</h2></div><span className="section-meta">当前服务运行期间的变更</span></div>
+            {activityLoading ? <div className="loading" role="status"><span className="loading-spinner" />正在读取变更记录…</div> : activityError ? <div className="empty-state error-state" role="alert"><Icon name="info" size={30} /><strong>变更记录读取失败</strong><span>{activityError}</span></div> : activity.length ? <div className="activity-table"><div className="activity-heading"><span>操作</span><span>域名</span><span>变化说明</span><span>时间</span><span>结果</span></div>{activity.map((entry) => <div className="activity-row" key={`${entry.id}:${entry.created_at}`}><span className={`activity-kind kind-${entry.action}`}><Icon name={entry.action === 'create' ? 'plus' : entry.action === 'update' ? 'edit' : 'trash'} size={14} />{entry.action === 'create' ? '新增' : entry.action === 'update' ? '更新' : '删除'}</span><strong>{entry.domain}</strong><span data-label="变化说明">{entry.summary}</span><time data-label="时间" dateTime={entry.created_at}>{new Date(entry.created_at).toLocaleString('zh-CN')}</time><span className={`activity-result result-${entry.status}`} data-label="结果">{entry.status === 'success' ? '完成' : '失败'}</span></div>)}</div> : <div className="empty-state"><span className="empty-icon"><Icon name="activity" size={28} /></span><strong>每一次变更，从这里回看</strong><span>新增、编辑或删除解析记录后，操作会显示在这里。</span><button className="secondary-button" type="button" onClick={() => setPage('records')}>查看解析记录<Icon name="arrow-right" size={15} /></button></div>}
+          </section>}
+
+          {page === 'accounts' && <><section className="records-card account-view-card"><div className="records-heading"><div><h2>已添加的账号</h2><span className="count-badge">{accounts.length}</span></div><span className="section-meta">凭证加密保存</span></div><AccountTable accounts={accounts} providers={providers} onVerify={verifyAccount} onSetDefault={setDefaultAccount} onDelete={deleteAccount} /></section><section className="provider-section"><div className="section-heading"><div><h2>DNS 提供商</h2><p>一个工作区，连接你的 DNS 服务。</p></div></div><div className="provider-grid">{providers.map((provider) => <div className={`provider-card ${provider.implemented ? 'is-supported' : ''}`} key={provider.id}><span className={`provider-mark provider-${provider.id}`}><Icon name="globe" size={20} /></span><strong>{provider.name}</strong><span className={`provider-availability ${provider.implemented ? 'available' : ''}`}>{provider.implemented ? '已支持' : '即将支持'}</span></div>)}</div></section></>}
+          <footer className="workspace-footer"><span>解析中枢</span><span>让连接井然有序</span></footer>
+        </div>
       </main>
-      <RecordDrawer open={drawerOpen} record={editingRecord} onClose={() => setDrawerOpen(false)} onSubmit={saveRecord} />
+      <RecordDrawer open={drawerOpen} record={editingRecord} provider={selectedAccount?.provider ?? 'godaddy'} onClose={() => setDrawerOpen(false)} onSubmit={saveRecord} />
       <AccountDrawer open={accountDrawerOpen} providers={providers} onClose={() => setAccountDrawerOpen(false)} onSubmit={createAccount} />
     </div>
   )

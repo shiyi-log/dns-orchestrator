@@ -1,6 +1,8 @@
 from rest_framework import status
 from rest_framework.decorators import api_view
+from rest_framework.exceptions import ValidationError
 from rest_framework.response import Response
+from pydantic import ValidationError as ModelValidationError
 
 from backend.app.godaddy_client import GoDaddyAPIError
 from backend.providers.factory import UnsupportedProviderError
@@ -171,6 +173,13 @@ def activity(request):
 
 
 def _account_error_response(exc: Exception):
+    if isinstance(exc, ValidationError):
+        return Response(exc.detail, status=status.HTTP_400_BAD_REQUEST)
+    if isinstance(exc, ModelValidationError):
+        # Pydantic's rendered exception includes input values, which can contain
+        # account secrets. Return only validation messages at this API boundary.
+        messages = [error["msg"] for error in exc.errors(include_input=False, include_context=False)]
+        return Response({"detail": "; ".join(messages)}, status=status.HTTP_400_BAD_REQUEST)
     if isinstance(exc, GoDaddyAPIError):
         return Response(
             {"detail": exc.message, "status_code": exc.status_code, "retryable": exc.retryable},

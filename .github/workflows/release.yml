@@ -7,7 +7,7 @@ on:
   workflow_dispatch:
     inputs:
       tag:
-        description: "Release tag (must match pyproject.toml, for example v0.1.0)"
+        description: "Existing tag matching the selected commit, for example v0.2.0"
         required: true
         type: string
 
@@ -15,62 +15,98 @@ permissions:
   contents: read
 
 concurrency:
-  group: release-${{ github.ref }}
+  group: release-${{ inputs.tag || github.ref_name }}
   cancel-in-progress: false
 
 jobs:
+  prepare:
+    name: Validate release identity
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    outputs:
+      tag: ${{ steps.meta.outputs.tag }}
+      version: ${{ steps.meta.outputs.version }}
+      image_prefix: ${{ steps.meta.outputs.image_prefix }}
+    steps:
+      - uses: actions/checkout@v7.0.1
+        with:
+          fetch-depth: 0
+      - name: Validate tag, commit and version metadata
+        id: meta
+        env:
+          RELEASE_TAG: ${{ inputs.tag || github.ref_name }}
+        run: |
+          set -euo pipefail
+          version="$(python3 tools/check_version.py --tag "$RELEASE_TAG")"
+          tag_commit="$(git rev-parse "refs/tags/$RELEASE_TAG^{commit}")"
+          if [[ "$tag_commit" != "$GITHUB_SHA" ]]; then
+            echo "Tag must point to the selected workflow commit ($GITHUB_SHA)" >&2
+            exit 1
+          fi
+          echo "tag=$RELEASE_TAG" >> "$GITHUB_OUTPUT"
+          echo "version=$version" >> "$GITHUB_OUTPUT"
+          echo "image_prefix=ghcr.io/${GITHUB_REPOSITORY,,}" >> "$GITHUB_OUTPUT"
+
   ci:
     name: CI gate
+    needs: prepare
     uses: ./.github/workflows/ci.yml
+    with:
+      release_key: ${{ needs.prepare.outputs.tag }}
     permissions:
       contents: read
 
+  images:
+    name: Publish ${{ matrix.component }} image
+    needs: [prepare, ci]
+    runs-on: ubuntu-latest
+    timeout-minutes: 30
+    permissions:
+      contents: read
+      packages: write
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - component: backend
+            dockerfile: Dockerfile
+          - component: frontend
+            dockerfile: frontend/Dockerfile
+    steps:
+      - uses: actions/checkout@v7.0.1
+      - uses: docker/setup-qemu-action@v4
+      - uses: docker/setup-buildx-action@v4
+      - name: Log in to GHCR
+        uses: docker/login-action@v4
+        with:
+          registry: ghcr.io
+          username: ${{ github.actor }}
+          password: ${{ secrets.GITHUB_TOKEN }}
+      - name: Build and publish versioned image
+        uses: docker/build-push-action@v7.4.0
+        with:
+          context: .
+          file: ${{ matrix.dockerfile }}
+          platforms: linux/amd64,linux/arm64
+          push: true
+          tags: |
+            ${{ needs.prepare.outputs.image_prefix }}-${{ matrix.component }}:${{ needs.prepare.outputs.version }}
+            ${{ needs.prepare.outputs.image_prefix }}-${{ matrix.component }}:sha-${{ github.sha }}
+          labels: |
+            org.opencontainers.image.source=${{ github.server_url }}/${{ github.repository }}
+            org.opencontainers.image.revision=${{ github.sha }}
+            org.opencontainers.image.version=${{ needs.prepare.outputs.version }}
+          cache-from: type=gha,scope=${{ matrix.component }}
+          cache-to: type=gha,mode=max,scope=${{ matrix.component }}
+
   package:
     name: Build release bundle
-    needs: ci
+    needs: [prepare, ci]
     runs-on: ubuntu-latest
     timeout-minutes: 15
-    outputs:
-      tag: ${{ steps.release-meta.outputs.tag }}
     steps:
       - name: Check out repository
         uses: actions/checkout@v7.0.1
-
-      - name: Resolve and validate release tag
-        id: release-meta
-        env:
-          REF_TYPE: ${{ github.ref_type }}
-          REF_NAME: ${{ github.ref_name }}
-          INPUT_TAG: ${{ inputs.tag }}
-        run: |
-          set -euo pipefail
-
-          if [[ "$REF_TYPE" == "tag" ]]; then
-            tag="$REF_NAME"
-          else
-            tag="$INPUT_TAG"
-          fi
-
-          if [[ ! "$tag" =~ ^v[0-9]+\.[0-9]+\.[0-9]+$ ]]; then
-            echo "Release tag must use vMAJOR.MINOR.PATCH: $tag" >&2
-            exit 1
-          fi
-
-          version="$(python3 - <<'PY'
-          import tomllib
-
-          with open("pyproject.toml", "rb") as handle:
-              print(tomllib.load(handle)["project"]["version"])
-          PY
-          )"
-          expected_tag="v$version"
-          if [[ "$tag" != "$expected_tag" ]]; then
-            echo "Release tag $tag does not match pyproject.toml version $version" >&2
-            exit 1
-          fi
-
-          echo "tag=$tag" >> "$GITHUB_OUTPUT"
-          echo "commit=$GITHUB_SHA" >> "$GITHUB_OUTPUT"
 
       - name: Set up Node.js
         uses: actions/setup-node@v7.0.0
@@ -88,7 +124,7 @@ jobs:
       - name: Create source and frontend bundle
         id: bundle
         env:
-          RELEASE_TAG: ${{ steps.release-meta.outputs.tag }}
+          RELEASE_TAG: ${{ needs.prepare.outputs.tag }}
         run: |
           set -euo pipefail
 
@@ -112,7 +148,7 @@ jobs:
       - name: Upload release bundle
         uses: actions/upload-artifact@v4.6.2
         with:
-          name: release-bundle-${{ steps.release-meta.outputs.tag }}
+          name: release-bundle
           if-no-files-found: error
           path: |
             ${{ steps.bundle.outputs.archive }}
@@ -120,33 +156,31 @@ jobs:
 
   publish:
     name: Publish GitHub Release
-    needs: package
+    needs: [prepare, package, images]
     runs-on: ubuntu-latest
     timeout-minutes: 10
     permissions:
       contents: write
     steps:
+      - uses: actions/checkout@v7.0.1
       - name: Download release bundle
         uses: actions/download-artifact@v5.0.0
         with:
-          name: release-bundle-${{ needs.package.outputs.tag }}
+          name: release-bundle
+          path: release-assets
 
       - name: Create GitHub Release
         env:
           GH_TOKEN: ${{ github.token }}
-          RELEASE_TAG: ${{ needs.package.outputs.tag }}
+          RELEASE_TAG: ${{ needs.prepare.outputs.tag }}
         run: |
           set -euo pipefail
 
           if gh release view "$RELEASE_TAG" --repo "$GITHUB_REPOSITORY" >/dev/null 2>&1; then
-            echo "Release already exists: $RELEASE_TAG" >&2
-            exit 1
+            gh release upload "$RELEASE_TAG" release-assets/* \
+              --repo "$GITHUB_REPOSITORY" --clobber
+          else
+            gh release create "$RELEASE_TAG" release-assets/* \
+              --repo "$GITHUB_REPOSITORY" --verify-tag \
+              --title "解析中枢 ${RELEASE_TAG}" --notes-file CHANGELOG.md
           fi
-
-          gh release create "$RELEASE_TAG" \
-            "dns-orchestrator-${RELEASE_TAG}.tar.gz" \
-            "dns-orchestrator-${RELEASE_TAG}.tar.gz.sha256" \
-            --repo "$GITHUB_REPOSITORY" \
-            --target "$GITHUB_SHA" \
-            --title "DNS Orchestrator ${RELEASE_TAG}" \
-            --generate-notes

@@ -14,8 +14,8 @@ from .models import ProviderAccount, Workspace
 DEFAULT_API_BASES = {
     "godaddy": "https://api.godaddy.com",
     "cloudflare": "https://api.cloudflare.com",
-    "aliyun": "",
-    "tencent": "",
+    "aliyun": "https://alidns.aliyuncs.com",
+    "tencent": "https://dnspod.tencentcloudapi.com",
 }
 
 

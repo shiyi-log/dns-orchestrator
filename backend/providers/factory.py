@@ -2,6 +2,9 @@ from __future__ import annotations
 
 from .base import DNSProviderAdapter
 from .godaddy import GoDaddyAdapter
+from .cloudflare import CloudflareAdapter
+from .aliyun import AliyunAdapter
+from .tencent import TencentAdapter
 
 
 class UnsupportedProviderError(ValueError):
@@ -26,6 +29,9 @@ class ProviderFactory:
             if self.demo_mode:
                 self._demo_adapters[str(account.id)] = adapter
             return adapter
+        adapters = {"cloudflare": CloudflareAdapter, "aliyun": AliyunAdapter, "tencent": TencentAdapter}
+        if account.provider in adapters:
+            return adapters[account.provider](account, self.repository.decrypt(account))
         raise UnsupportedProviderError(
-            f"Provider '{account.provider}' is not implemented in this phase"
+            f"Provider '{account.provider}' is not supported"
         )

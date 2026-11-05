@@ -8,8 +8,14 @@ BASE_DIR = Path(__file__).resolve().parents[2]
 settings = get_settings()
 
 SECRET_KEY = os.getenv("DJANGO_SECRET_KEY", "local-development-only")
-DEBUG = os.getenv("DJANGO_DEBUG", "true").lower() in {"1", "true", "yes"}
-ALLOWED_HOSTS = [host.strip() for host in os.getenv("DJANGO_ALLOWED_HOSTS", "*").split(",")]
+DEBUG = os.getenv("DJANGO_DEBUG", "false").lower() in {"1", "true", "yes"}
+ALLOWED_HOSTS = [
+    host.strip()
+    for host in os.getenv(
+        "DJANGO_ALLOWED_HOSTS", "127.0.0.1,localhost,backend"
+    ).split(",")
+    if host.strip()
+]
 if DEBUG and "testserver" not in ALLOWED_HOSTS:
     ALLOWED_HOSTS.append("testserver")
 ROOT_URLCONF = "backend.config.urls"
@@ -31,7 +37,9 @@ MIDDLEWARE = [
 DATABASES = {
     "default": {
         "ENGINE": "django.db.backends.sqlite3",
-        "NAME": BASE_DIR / "backend" / "db.sqlite3",
+        "NAME": os.getenv(
+            "DJANGO_DATABASE_PATH", str(BASE_DIR / "backend" / "db.sqlite3")
+        ),
     }
 }
 

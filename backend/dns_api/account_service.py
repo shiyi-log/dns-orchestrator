@@ -24,19 +24,20 @@ PROVIDER_METADATA = [
     {
         "id": "cloudflare",
         "name": "Cloudflare",
-        "implemented": False,
+        "implemented": True,
         "credential_fields": ["token", "account_id"],
+        "optional_credential_fields": ["account_id"],
     },
     {
         "id": "aliyun",
         "name": "阿里云 DNS",
-        "implemented": False,
+        "implemented": True,
         "credential_fields": ["access_key_id", "access_key_secret"],
     },
     {
         "id": "tencent",
         "name": "腾讯云 DNS",
-        "implemented": False,
+        "implemented": True,
         "credential_fields": ["secret_id", "secret_key"],
     },
 ]
@@ -72,10 +73,12 @@ class AccountService:
         credential: AccountCredential,
         api_base: str | None = None,
     ) -> ProviderAccountSummary:
-        if provider != "godaddy":
+        if not any(item["id"] == provider and item["implemented"] for item in PROVIDER_METADATA):
             raise UnsupportedProviderError(
-                f"Provider '{provider}' is not implemented in this phase"
+                f"Provider '{provider}' is not supported"
             )
+        if credential.provider != provider:
+            raise ValueError("credential provider does not match account provider")
         workspace = Workspace.get_default()
         account = self.repository.create(
             workspace,

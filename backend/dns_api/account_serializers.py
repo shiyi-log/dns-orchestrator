@@ -38,10 +38,10 @@ class AccountSummarySerializer(serializers.Serializer):
 
 
 class AccountRecordSerializer(serializers.Serializer):
-    type = serializers.CharField()
+    type = serializers.ChoiceField(choices=["A", "AAAA", "CNAME", "MX", "TXT", "NS", "SRV", "CAA"])
     name = serializers.CharField(min_length=1, max_length=255)
     content = serializers.CharField(min_length=1, max_length=4096)
-    ttl = serializers.IntegerField(min_value=60, max_value=2147483647, default=600)
+    ttl = serializers.IntegerField(min_value=1, max_value=2147483647, default=600)
     priority = serializers.IntegerField(min_value=0, max_value=65535, required=False, allow_null=True)
     provider_fields = serializers.DictField(required=False)
 

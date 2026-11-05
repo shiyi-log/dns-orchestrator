@@ -7,9 +7,11 @@ import django
 django.setup()
 
 import pytest
+import httpx
 from rest_framework.test import APIClient
 
 from backend.app.config import Settings
+from backend.accounts.models import ProviderAccount
 from backend.dns_api import services as services_module
 
 
@@ -35,7 +37,7 @@ def create_account(client, name):
     return response.json()
 
 
-def test_provider_metadata_marks_future_adapters_unsupported():
+def test_provider_metadata_marks_all_adapters_supported():
     client = account_client()
 
     response = client.get("/api/providers")
@@ -43,7 +45,9 @@ def test_provider_metadata_marks_future_adapters_unsupported():
     assert response.status_code == 200
     providers = {item["id"]: item for item in response.json()}
     assert providers["godaddy"]["implemented"] is True
-    assert providers["cloudflare"]["implemented"] is False
+    assert set(providers) == {"godaddy", "cloudflare", "aliyun", "tencent"}
+    assert all(item["implemented"] for item in providers.values())
+    assert providers["cloudflare"]["optional_credential_fields"] == ["account_id"]
 
 
 def test_account_response_redacts_credentials_and_verification_updates_status():
@@ -81,17 +85,160 @@ def test_default_switch_and_account_scoped_records_are_isolated():
     assert legacy_domains.status_code == 200
 
 
-def test_unsupported_provider_account_is_rejected():
+@pytest.mark.parametrize(("provider", "credential"), [
+    ("cloudflare", {"token": "test-token"}),
+    ("aliyun", {"access_key_id": "test-id", "access_key_secret": "test-secret"}),
+    ("tencent", {"secret_id": "test-id", "secret_key": "test-key"}),
+])
+def test_new_provider_accounts_can_be_saved_without_network_calls(provider, credential):
     client = account_client()
 
     response = client.post(
         "/api/accounts",
         {
-            "provider": "cloudflare",
-            "display_name": "Cloudflare future",
-            "credential": {"token": "future-token"},
+            "provider": provider,
+            "display_name": f"Test {provider}",
+            "credential": credential,
         },
         format="json",
     )
 
-    assert response.status_code == 409
+    assert response.status_code == 201
+    assert response.json()["provider"] == provider
+    assert response.json()["status"] == "unknown"
+    assert "credential" not in response.json()
+
+
+@pytest.mark.parametrize(("provider", "credential"), [
+    ("godaddy", {"wrong": "value"}),
+    ("cloudflare", {"account_id": "account-id"}),
+    ("aliyun", {"access_key_id": "test-id"}),
+    ("tencent", {"secret_key": "test-key"}),
+])
+def test_missing_provider_credentials_are_rejected_before_account_is_saved(provider, credential):
+    client = account_client()
+    before = ProviderAccount.objects.count()
+
+    response = client.post("/api/accounts", {
+        "provider": provider, "display_name": "Invalid credentials", "credential": credential,
+    }, format="json")
+
+    assert response.status_code == 400
+    assert ProviderAccount.objects.count() == before
+
+
+def test_invalid_credential_error_does_not_echo_submitted_secret():
+    client = account_client()
+
+    response = client.post("/api/accounts", {
+        "provider": "aliyun", "display_name": "Invalid", "credential": {"access_key_secret": "private-secret-value"},
+    }, format="json")
+
+    assert response.status_code == 400
+    assert "private-secret-value" not in response.content.decode()
+
+
+def test_invalid_account_record_payload_returns_client_error():
+    client = account_client()
+    account = create_account(client, "Validation")
+
+    response = client.post(f"/api/accounts/{account['id']}/zones/example.com/records", {
+        "type": "A", "name": "www", "content": "192.0.2.2", "ttl": 2,
+    }, format="json")
+
+    assert response.status_code == 400
+
+
+def test_tencent_subminute_ttl_survives_api_validation(monkeypatch):
+    from backend.providers.base import DNSRecord, DNSRecordDraft, Zone
+
+    class Adapter:
+        def list_zones(self):
+            return [Zone(id="9", name="example.com")]
+
+        def create_record(self, zone, draft):
+            assert isinstance(draft, DNSRecordDraft)
+            assert draft.ttl == 30
+            return DNSRecord(id="101", zone=zone.name, **draft.model_dump())
+
+    client = account_client()
+    created = client.post("/api/accounts", {
+        "provider": "tencent", "display_name": "Tencent TTL", "credential": {"secret_id": "id", "secret_key": "key"},
+    }, format="json")
+    account_id = created.json()["id"]
+    service = services_module.account_service
+    monkeypatch.setattr(service.factory, "for_account", lambda account: Adapter())
+
+    response = client.post(f"/api/accounts/{account_id}/zones/example.com/records", {
+        "type": "A", "name": "www", "content": "192.0.2.2", "ttl": 30,
+    }, format="json")
+
+    assert response.status_code == 201
+    assert response.json()["ttl"] == 30
+
+
+def test_cloudflare_account_http_flow_uses_real_adapter_with_mock_transport(monkeypatch):
+    methods = []
+
+    def handler(request):
+        methods.append(request.method)
+        assert request.headers["Authorization"] == "Bearer cloudflare-test-token"
+        if request.url.path.endswith("/zones"):
+            result = [{"id": "zone-1", "name": "example.org", "status": "active"}]
+        elif request.method == "GET":
+            result = [{"id": "r1", "type": "A", "name": "www.example.org", "content": "192.0.2.1", "ttl": 1, "proxied": True}]
+        elif request.method == "DELETE":
+            result = {"id": "r1"}
+        else:
+            import json
+            payload = json.loads(request.content)
+            assert payload["name"] == "www.example.org"
+            assert payload["ttl"] == 1
+            result = {"id": "r1", **payload, "proxied": True}
+        return httpx.Response(200, json={"success": True, "result": result, "result_info": {"total_pages": 1}})
+
+    transport_client = httpx.Client(transport=httpx.MockTransport(handler))
+    monkeypatch.setattr("backend.providers.cloudflare.httpx.Client", lambda **kwargs: transport_client)
+    client = account_client()
+    response = client.post("/api/accounts", {
+        "provider": "cloudflare", "display_name": "Cloudflare test", "credential": {"token": "cloudflare-test-token"},
+    }, format="json")
+    assert response.status_code == 201
+    account_id = response.json()["id"]
+    verified = client.post(f"/api/accounts/{account_id}/verify")
+    assert verified.status_code == 200
+    assert verified.json()["status"] == "active"
+    assert verified.json()["zone_count"] == 1
+    zones = client.get(f"/api/accounts/{account_id}/zones")
+    assert zones.json()[0]["name"] == "example.org"
+    base = f"/api/accounts/{account_id}/zones/example.org/records"
+    records = client.get(base)
+    assert records.json()[0]["provider_fields"]["proxied"] is True
+    draft = {"type": "A", "name": "www", "content": "192.0.2.2", "ttl": 1, "provider_fields": {"proxied": True}}
+    created = client.post(base, draft, format="json")
+    assert created.status_code == 201
+    assert created.json()["ttl"] == 1
+    updated = client.put(f"{base}/r1", draft, format="json")
+    assert updated.status_code == 200
+    deleted = client.delete(f"{base}/r1")
+    assert deleted.status_code == 204
+    assert methods.count("POST") == methods.count("PATCH") == methods.count("DELETE") == 1
+
+
+def test_cloudflare_permission_errors_keep_provider_http_status(monkeypatch):
+    def handler(request):
+        return httpx.Response(403, json={"success": False, "errors": [{"message": "Missing DNS Read permission"}]})
+
+    transport_client = httpx.Client(transport=httpx.MockTransport(handler))
+    monkeypatch.setattr("backend.providers.cloudflare.httpx.Client", lambda **kwargs: transport_client)
+    client = account_client()
+    response = client.post("/api/accounts", {
+        "provider": "cloudflare", "display_name": "Denied", "credential": {"token": "test-token"},
+    }, format="json")
+    account_id = response.json()["id"]
+
+    zones = client.get(f"/api/accounts/{account_id}/zones")
+
+    assert zones.status_code == 403
+    assert zones.json()["retryable"] is False
+    assert zones.json()["detail"] == "Missing DNS Read permission"

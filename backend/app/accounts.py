@@ -2,7 +2,7 @@ from __future__ import annotations
 
 from typing import Dict, Literal, Optional
 
-from pydantic import BaseModel, Field, field_validator
+from pydantic import BaseModel, Field, field_validator, model_validator
 
 
 ProviderName = Literal["godaddy", "cloudflare", "aliyun", "tencent"]
@@ -19,6 +19,20 @@ class AccountCredential(BaseModel):
         if any(not key.strip() or not value.strip() for key, value in values.items()):
             raise ValueError("credential keys and values must not be blank")
         return values
+
+    @model_validator(mode="after")
+    def provider_fields_are_present(self):
+        required = {
+            "godaddy": ("token",),
+            "cloudflare": ("token",),
+            "aliyun": ("access_key_id", "access_key_secret"),
+            "tencent": ("secret_id", "secret_key"),
+        }[self.provider]
+        missing = [field for field in required if not self.values.get(field, "").strip()]
+        if missing:
+            raise ValueError(f"{self.provider} requires credentials: {', '.join(missing)}")
+        self.values = {key: value.strip() for key, value in self.values.items()}
+        return self
 
 
 class ProviderAccountSummary(BaseModel):

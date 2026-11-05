@@ -22,7 +22,7 @@ class DNSRecord(BaseModel):
     type: str
     name: str
     content: str
-    ttl: int = Field(ge=60)
+    ttl: int = Field(ge=1)
     priority: Optional[int] = None
     status: str = "active"
     provider_fields: Dict[str, Any] = Field(default_factory=dict)
@@ -32,7 +32,7 @@ class DNSRecordDraft(BaseModel):
     type: str
     name: str
     content: str
-    ttl: int = Field(default=600, ge=60)
+    ttl: int = Field(default=600, ge=1)
     priority: Optional[int] = None
     provider_fields: Dict[str, Any] = Field(default_factory=dict)
 

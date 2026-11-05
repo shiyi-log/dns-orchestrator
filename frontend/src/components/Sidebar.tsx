@@ -1,6 +1,8 @@
-import type { DomainSummary } from '../types'
-import type { ProviderAccountSummary } from '../types'
+import type { DomainSummary, ProviderAccountSummary } from '../types'
 import AccountSwitcher from './AccountSwitcher'
+import Icon, { type IconName } from './Icon'
+
+export type ViewKey = 'overview' | 'domains' | 'records' | 'activity' | 'accounts'
 
 interface SidebarProps {
   domains: DomainSummary[]
@@ -9,42 +11,57 @@ interface SidebarProps {
   accounts: ProviderAccountSummary[]
   selectedAccountId: string
   onSelectAccount: (id: string) => void
-  onManageAccounts: () => void
-  onShowDns: () => void
+  activeView: ViewKey
+  onSelectView: (view: ViewKey) => void
 }
 
-export default function Sidebar({ domains, selectedDomain, onSelectDomain, accounts, selectedAccountId, onSelectAccount, onManageAccounts, onShowDns }: SidebarProps) {
+const navigation: { key: ViewKey; icon: IconName; label: string }[] = [
+  { key: 'overview', icon: 'overview', label: '概览' },
+  { key: 'domains', icon: 'globe', label: '域名' },
+  { key: 'records', icon: 'records', label: '解析记录' },
+  { key: 'activity', icon: 'activity', label: '变更记录' },
+  { key: 'accounts', icon: 'accounts', label: '账号管理' },
+]
+
+const domainStatusLabels: Record<string, string> = { active: '解析正常', pending: '同步中', error: '解析异常' }
+
+export default function Sidebar({ domains, selectedDomain, onSelectDomain, accounts, selectedAccountId, onSelectAccount, activeView, onSelectView }: SidebarProps) {
   const currentDomain = domains.find((domain) => domain.domain === selectedDomain)
+  const currentAccount = accounts.find((account) => account.id === selectedAccountId)
+  const domainStatus = currentDomain?.status
+  const domainStatusLabel = domainStatus ? (domainStatusLabels[domainStatus.toLowerCase()] ?? domainStatus) : domains.length ? '状态未知' : '等待连接'
+  const accountStatusLabel = currentAccount?.status === 'active' ? '已连接' : currentAccount?.status === 'error' ? '连接异常' : currentAccount?.status === 'disabled' ? '已停用' : currentAccount ? '待验证' : '本地演示'
 
   return (
-    <aside className="sidebar">
-      <div className="brand">
-        解析<span>中枢</span> <small>/ DNS</small>
-      </div>
-      <AccountSwitcher accounts={accounts} selectedAccountId={selectedAccountId} onSelect={onSelectAccount} onManage={onManageAccounts} />
-      <div className="nav-label">管理</div>
-      <button className="nav-item" type="button"><span className="nav-icon">⌂</span><span>概览</span></button>
-      <button className="nav-item" type="button"><span className="nav-icon">◇</span><span>域名</span><span className="nav-meta">{domains.length}</span></button>
-      <button className="nav-item active" type="button" onClick={onShowDns}><span className="nav-icon">≋</span><span>解析记录</span></button>
-      <button className="nav-item" type="button"><span className="nav-icon">◷</span><span>变更记录</span><span className="nav-meta">2</span></button>
+    <aside className="sidebar" aria-label="主导航">
+      <div className="brand"><span className="brand-mark"><Icon name="logo" size={26} /></span><span className="brand-copy"><strong className="brand-name">解析中枢</strong><small>DNS Orchestrator</small></span></div>
+      <AccountSwitcher accounts={accounts} selectedAccountId={selectedAccountId} onSelect={onSelectAccount} onManage={() => onSelectView('accounts')} />
+      <div className="nav-label">工作区</div>
+      <nav className="primary-nav" aria-label="工作区导航">
+        {navigation.map(({ key, icon, label }) => (
+          <button key={key} className={`nav-item${activeView === key ? ' active' : ''}`} type="button" onClick={() => onSelectView(key)} aria-current={activeView === key ? 'page' : undefined}>
+            <Icon className="nav-icon" name={icon} size={19} /><span>{label}</span>
+            {key === 'domains' && <span className="nav-meta">{domains.length}</span>}
+          </button>
+        ))}
+      </nav>
 
       <div className="nav-context">
-        <div className="nav-context-label">当前域名</div>
-        <select
-          className="nav-domain-select"
-          value={selectedDomain}
-          onChange={(event) => onSelectDomain(event.target.value)}
-          aria-label="选择当前域名"
-        >
-          {domains.map((domain) => <option key={domain.domain} value={domain.domain}>{domain.domain}</option>)}
-        </select>
-        <div className="nav-context-status"><span />同步正常</div>
-        <div className="nav-context-count">{currentDomain?.record_count ?? 0} 条解析记录</div>
+        <div className="nav-context-label"><Icon name="globe" size={15} />当前域名</div>
+        <div className="nav-domain-field">
+          <select className="nav-domain-select" value={selectedDomain} onChange={(event) => onSelectDomain(event.target.value)} aria-label="选择当前域名" disabled={!domains.length}>
+            {!domains.length && <option value="">暂无域名</option>}
+            {domains.map((domain) => <option key={domain.domain} value={domain.domain}>{domain.domain}</option>)}
+          </select>
+          <Icon className="select-chevron" name="chevron-down" size={14} />
+        </div>
+        <div className="nav-context-meta"><div className={`nav-context-status status-${domainStatus?.toLowerCase() ?? 'unknown'}`}><span />{domainStatusLabel}</div><div className="nav-context-count">{currentDomain?.record_count ?? 0} 条记录</div></div>
       </div>
 
-      <div className="nav-label nav-label-system">系统</div>
-      <button className="nav-item" type="button"><span className="nav-icon">⚙</span><span>设置</span></button>
-      <div className="sidebar-foot">Provider API<br /><span>服务运行正常</span></div>
+      <div className={`sidebar-foot ${currentAccount?.status === 'error' ? 'sidebar-foot-error' : currentAccount?.status === 'active' ? 'sidebar-foot-active' : 'sidebar-foot-pending'}`}>
+        <span className="sidebar-foot-icon"><Icon name="shield" size={17} /></span>
+        <div className="sidebar-foot-copy"><span>{currentAccount?.display_name ?? '本地工作区'}</span><span className="sidebar-foot-sub"><span className="connection-indicator" />{accountStatusLabel}</span></div>
+      </div>
     </aside>
   )
 }
