@@ -84,6 +84,7 @@ input:focus-visible, select:focus-visible, textarea:focus-visible { outline-offs
 .page-heading h1 { margin: 0 0 9px; color: #233451; font-size: 29px; font-weight: 650; letter-spacing: -.04em; line-height: 1.3; }
 .page-heading p { margin: 0; color: #606e86; font-size: 13px; line-height: 1.7; }
 .heading-count { color: #616f86; font-size: 13px; }
+.heading-actions { display: flex; align-items: center; gap: 14px; }
 .primary-button, .secondary-button { display: inline-flex; align-items: center; justify-content: center; gap: 8px; min-height: 41px; padding: 0 17px; border-radius: 7px; font-size: 13px; font-weight: 550; white-space: nowrap; }
 .primary-button { border: 1px solid var(--blue); background: var(--blue); color: #fff; box-shadow: 0 3px 6px #355ee814; }
 .primary-button:hover:not(:disabled) { background: var(--blue-dark); border-color: var(--blue-dark); }
@@ -384,6 +385,7 @@ tbody tr:hover { background: #fcfdff; }
   .section-heading h2 { font-size: 13px; }
   .section-heading p { font-size: 11px; }
   .heading-count, .text-button { font-size: 11px; }
+  .heading-actions { gap: 8px; }
   .provider-card { padding: 15px 12px; }
   .provider-card strong { font-size: 11px; }
   .overview-bottom { align-items: flex-start; font-size: 11px; line-height: 1.8; }
@@ -400,7 +402,7 @@ tbody tr:hover { background: #fcfdff; }
   .account-table tbody tr:has(.empty-cell) { display: block; padding: 0; border: 0; }
   .account-table th, .account-table td { display: block; width: auto; min-width: 0; height: auto; padding: 0; border: 0; }
   .account-table td:first-child, .account-table td:last-child { padding: 0; }
-  .account-table td:nth-child(1), .account-table td:nth-child(2), .account-table td:nth-child(7) { grid-column: 1 / -1; }
+  .account-table td:nth-child(1), .account-table td:nth-child(2), .account-table td:nth-child(6) { grid-column: 1 / -1; }
   .account-table td[data-label]::before { display: block; margin-bottom: 5px; color: #616e86; font-size: 10px; content: attr(data-label); }
   .account-table .account-actions { justify-content: flex-start; }
   .account-table .empty-cell { display: table-cell; height: auto; }

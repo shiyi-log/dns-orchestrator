@@ -29,7 +29,7 @@ def create_account(client, name):
         {
             "provider": "godaddy",
             "display_name": name,
-            "credential": {"token": f"pat-{name}"},
+            "credential": {"token": "demo-token"},
         },
         format="json",
     )

@@ -6,6 +6,7 @@ import pytest
 from backend.providers.aliyun import AliyunAdapter
 from backend.providers.cloudflare import CloudflareAdapter
 from backend.providers.factory import ProviderFactory
+from backend.providers.godaddy import GoDaddyAdapter
 from backend.providers.tencent import TencentAdapter
 
 
@@ -24,3 +25,27 @@ def test_factory_builds_real_provider_adapter_even_when_godaddy_demo_is_enabled(
     assert isinstance(adapter, adapter_class)
     assert adapter.capabilities().implemented is True
     repository.decrypt.assert_called_once_with(account)
+
+
+def test_factory_uses_live_godaddy_for_real_credentials_when_global_demo_mode_is_enabled():
+    account = SimpleNamespace(id="account-1", provider="godaddy", api_base="https://api.godaddy.com")
+    repository = Mock()
+    repository.decrypt.return_value = {"token": "real-pat"}
+
+    adapter = ProviderFactory(repository, demo_mode=True).for_account(account)
+
+    assert isinstance(adapter, GoDaddyAdapter)
+    assert adapter.demo_mode is False
+    repository.decrypt.assert_called_once_with(account)
+
+
+def test_factory_keeps_synthetic_godaddy_credentials_in_demo_mode():
+    account = SimpleNamespace(id="demo-account", provider="godaddy", api_base="https://api.godaddy.com")
+    repository = Mock()
+    repository.decrypt.return_value = {"token": "demo-token"}
+
+    adapter = ProviderFactory(repository, demo_mode=True).for_account(account)
+
+    assert isinstance(adapter, GoDaddyAdapter)
+    assert adapter.demo_mode is True
+    assert [zone.name for zone in adapter.list_zones()] == ["example.com", "api-service.com", "shiyi.dev"]

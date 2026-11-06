@@ -7,6 +7,9 @@ export interface DomainSummary {
   expires_at?: string | null
   auto_renew?: boolean | null
   record_count: number
+  account_id?: string
+  account_name?: string
+  provider_id?: ProviderId
 }
 
 export interface DNSRecord {

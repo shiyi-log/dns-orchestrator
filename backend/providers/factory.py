@@ -19,14 +19,16 @@ class ProviderFactory:
 
     def for_account(self, account) -> DNSProviderAdapter:
         if account.provider == "godaddy":
-            if self.demo_mode and str(account.id) in self._demo_adapters:
+            credentials = self.repository.decrypt(account)
+            demo_account = self.demo_mode and credentials.get("token") == "demo-token"
+            if demo_account and str(account.id) in self._demo_adapters:
                 return self._demo_adapters[str(account.id)]
             adapter = GoDaddyAdapter(
                 account,
-                self.repository.decrypt(account),
-                demo_mode=self.demo_mode,
+                credentials,
+                demo_mode=demo_account,
             )
-            if self.demo_mode:
+            if demo_account:
                 self._demo_adapters[str(account.id)] = adapter
             return adapter
         adapters = {"cloudflare": CloudflareAdapter, "aliyun": AliyunAdapter, "tencent": TencentAdapter}

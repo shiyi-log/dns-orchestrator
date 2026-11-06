@@ -1,6 +1,6 @@
 import { useEffect, useMemo, useState } from 'react'
 import { api } from './api'
-import { resolveRecordSource } from './recordSource'
+import { accountDomainKey, resolveRecordSource, resolveSelectedAccount, syncAccountDomains, withDomainSyncState } from './recordSource'
 import Sidebar, { type ViewKey } from './components/Sidebar'
 import RecordDrawer from './components/RecordDrawer'
 import RecordTable from './components/RecordTable'
@@ -8,7 +8,7 @@ import AccountDrawer from './components/AccountDrawer'
 import AccountTable from './components/AccountTable'
 import Icon from './components/Icon'
 import { accountConnection, domainConnection } from './presentation'
-import type { ActivityEntry, DNSRecord, DomainSummary, ProviderAccountSummary, ProviderMetadata, RecordDraft, Zone } from './types'
+import type { ActivityEntry, DNSRecord, DomainSummary, ProviderAccountSummary, ProviderMetadata, RecordDraft } from './types'
 
 const viewTitles: Record<ViewKey, string> = {
   overview: '运行概览',
@@ -20,7 +20,7 @@ const viewTitles: Record<ViewKey, string> = {
 
 export default function App() {
   const [domains, setDomains] = useState<DomainSummary[]>([])
-  const [selectedDomain, setSelectedDomain] = useState('')
+  const [selectedDomainKey, setSelectedDomainKey] = useState('')
   const [records, setRecords] = useState<DNSRecord[]>([])
   const [activity, setActivity] = useState<ActivityEntry[]>([])
   const [activityLoading, setActivityLoading] = useState(false)
@@ -35,33 +35,52 @@ export default function App() {
   const [accounts, setAccounts] = useState<ProviderAccountSummary[]>([])
   const [providers, setProviders] = useState<ProviderMetadata[]>([])
   const [selectedAccountId, setSelectedAccountId] = useState('')
-  const [zones, setZones] = useState<Zone[]>([])
-  const [selectedZone, setSelectedZone] = useState('')
+  const [domainSyncing, setDomainSyncing] = useState(false)
+  const [domainSyncFailures, setDomainSyncFailures] = useState<Array<{ account_id: string; account_name: string; message: string }>>([])
   const [accountDrawerOpen, setAccountDrawerOpen] = useState(false)
   const [page, setPage] = useState<ViewKey>('records')
   const [recordRevision, setRecordRevision] = useState(0)
 
-  const source = resolveRecordSource(selectedAccountId, selectedZone, selectedDomain)
+  const selectedDomainInfo = domains.find((domain) => accountDomainKey(domain) === selectedDomainKey)
+  const selectedDomain = selectedDomainInfo?.domain ?? ''
+  const selectedAccount = resolveSelectedAccount(accounts, selectedAccountId, selectedDomainInfo?.account_id)
+  const source = resolveRecordSource(
+    selectedDomainInfo?.account_id ?? '',
+    selectedDomainInfo?.account_id ? selectedDomainInfo.domain : '',
+    selectedDomainInfo?.account_id ? '' : selectedDomain,
+  )
+  const visibleDomains = useMemo(
+    () => selectedAccountId ? domains.filter((domain) => domain.account_id === selectedAccountId) : domains,
+    [domains, selectedAccountId],
+  )
 
   useEffect(() => {
     let active = true
-    Promise.all([api.listAccounts(), api.listProviders()])
-      .then(async ([accountResult, providerResult]) => {
+    void withDomainSyncState(async () => {
+      const [accountResult, providerResult] = await Promise.all([api.listAccounts(), api.listProviders()])
         if (!active) return
         setAccounts(accountResult)
         setProviders(providerResult)
-        const next = accountResult.find((account) => account.is_default) ?? accountResult[0]
-        if (next) {
-          setSelectedAccountId(next.id)
+        if (accountResult.length) {
+          const result = await syncAccountDomains(accountResult, api.listZones)
+          if (!active) return
+          setDomains(result.domains)
+          setDomainSyncFailures(result.failures)
+          setAccounts((items) => items.map((account) => result.failures.some((failure) => failure.account_id === account.id)
+            ? account
+            : { ...account, zone_count: result.domains.filter((domain) => domain.account_id === account.id).length }))
+          const next = result.domains[0]
+          setSelectedDomainKey(next ? accountDomainKey(next) : '')
+          if (!next) setLoading(false)
         } else {
           const result = await api.listDomains()
           if (active) {
             setDomains(result)
-            setSelectedDomain(result[0]?.domain ?? '')
+            setSelectedDomainKey(result[0] ? accountDomainKey(result[0]) : '')
             setLoading(false)
           }
         }
-      })
+    }, setDomainSyncing)
       .catch((loadError) => {
         if (active) {
           setError(loadError instanceof Error ? loadError.message : '读取账号和域名失败')
@@ -70,34 +89,6 @@ export default function App() {
       })
     return () => { active = false }
   }, [])
-
-  useEffect(() => {
-    if (!selectedAccountId) return
-    let active = true
-    setSelectedZone('')
-    setZones([])
-    setRecords([])
-    setLoading(true)
-    api.listZones(selectedAccountId)
-      .then((result) => {
-        if (!active) return
-        setZones(result)
-        setDomains(result.map((zone) => ({ domain: zone.name, status: zone.status, record_count: zone.record_count })))
-        const next = result.find((zone) => zone.name === selectedDomain) ?? result[0]
-        setSelectedZone(next?.name ?? '')
-        setSelectedDomain(next?.name ?? '')
-        if (!next) setLoading(false)
-      })
-      .catch((loadError) => {
-        if (active) {
-          setDomains([])
-          setSelectedDomain('')
-          setError(loadError instanceof Error ? loadError.message : '读取 Zone 失败')
-          setLoading(false)
-        }
-      })
-    return () => { active = false }
-  }, [selectedAccountId])
 
   useEffect(() => {
     let active = true
@@ -137,34 +128,52 @@ export default function App() {
     return matchesSearch && (typeFilter === 'ALL' || record.type === typeFilter)
   }), [records, search, typeFilter])
 
-  const selectedSummary = domains.find((domain) => domain.domain === selectedDomain)
-  const selectedAccount = accounts.find((account) => account.id === selectedAccountId)
-
-  const selectDomain = (domain: string) => {
-    setSelectedDomain(domain)
-    if (selectedAccountId) setSelectedZone(domain)
+  const selectDomain = (domainKey: string) => {
+    setSelectedDomainKey(domainKey)
     setPage('records')
   }
 
   const selectAccount = (accountId: string) => {
     setSelectedAccountId(accountId)
-    setSelectedZone('')
-    setSelectedDomain('')
-    setZones([])
-    setDomains([])
     setRecords([])
     setError('')
-    setLoading(Boolean(accountId))
+    const matchingDomains = accountId ? domains.filter((domain) => domain.account_id === accountId) : domains
+    const selected = matchingDomains.find((domain) => accountDomainKey(domain) === selectedDomainKey) ?? matchingDomains[0]
+    setSelectedDomainKey(selected ? accountDomainKey(selected) : '')
+    setLoading(Boolean(selected))
   }
 
-  const refreshSummary = async () => {
-    if (selectedAccountId) {
-      const result = await api.listZones(selectedAccountId)
-      setZones(result)
-      setDomains(result.map((zone) => ({ domain: zone.name, status: zone.status, record_count: zone.record_count })))
-    } else {
-      setDomains(await api.listDomains())
-    }
+  const refreshDomainList = async (sourceAccounts = accounts, accountFilterId = selectedAccountId) => {
+    return withDomainSyncState(async () => {
+      try {
+      let nextDomains: DomainSummary[]
+      if (sourceAccounts.length) {
+        const result = await syncAccountDomains(sourceAccounts, api.listZones)
+        nextDomains = result.domains
+        setDomainSyncFailures(result.failures)
+        setAccounts((items) => items.map((account) => result.failures.some((failure) => failure.account_id === account.id)
+          ? account
+          : { ...account, zone_count: result.domains.filter((domain) => domain.account_id === account.id).length }))
+      } else {
+        nextDomains = await api.listDomains()
+        setDomainSyncFailures([])
+      }
+      setDomains(nextDomains)
+      const available = nextDomains.filter((domain) => !accountFilterId || domain.account_id === accountFilterId)
+      setSelectedDomainKey((currentKey) => {
+        const selected = available.find((domain) => accountDomainKey(domain) === currentKey) ?? available[0]
+        return selected ? accountDomainKey(selected) : ''
+      })
+      if (!available.length) {
+        setRecords([])
+        setLoading(false)
+      }
+      return nextDomains
+    } catch (refreshError) {
+      setError(refreshError instanceof Error ? refreshError.message : '同步域名失败')
+      throw refreshError
+      }
+    }, setDomainSyncing)
   }
 
   const openCreate = () => {
@@ -184,7 +193,7 @@ export default function App() {
     }
     setNotice(editingRecord ? '解析记录已更新' : '解析记录已新增')
     setRecordRevision((revision) => revision + 1)
-    void refreshSummary().catch((refreshError) => setError(refreshError instanceof Error ? refreshError.message : '刷新域名摘要失败'))
+    void refreshDomainList().catch(() => {})
     window.setTimeout(() => setNotice(''), 2600)
   }
 
@@ -200,9 +209,9 @@ export default function App() {
     setNotice('解析记录已删除')
     setRecordRevision((revision) => revision + 1)
     try {
-      await refreshSummary()
+      await refreshDomainList()
     } catch (refreshError) {
-      setError(refreshError instanceof Error ? `记录已删除，但域名摘要刷新失败：${refreshError.message}` : '记录已删除，但域名摘要刷新失败')
+      setError(refreshError instanceof Error ? `记录已删除，但域名同步失败：${refreshError.message}` : '记录已删除，但域名同步失败')
     }
     window.setTimeout(() => setNotice(''), 2600)
   }
@@ -210,7 +219,9 @@ export default function App() {
   const refreshAccounts = async () => {
     const result = await api.listAccounts()
     setAccounts(result)
-    if (!selectedAccountId && result[0]) setSelectedAccountId(result[0].id)
+    const nextFilter = result.some((account) => account.id === selectedAccountId) ? selectedAccountId : ''
+    if (nextFilter !== selectedAccountId) setSelectedAccountId(nextFilter)
+    await refreshDomainList(result, nextFilter)
   }
 
   const createAccount = async (payload: Parameters<typeof api.createAccount>[0]) => {
@@ -224,39 +235,17 @@ export default function App() {
     try {
       const updated = await api.verifyAccount(account.id)
       setAccounts((items) => items.map((item) => item.id === updated.id ? updated : item))
+      await refreshAccounts()
       setNotice(`“${account.display_name}”验证完成`)
       window.setTimeout(() => setNotice(''), 2600)
     } catch (actionError) { setError(actionError instanceof Error ? actionError.message : '账号验证失败') }
-  }
-
-  const setDefaultAccount = async (account: ProviderAccountSummary) => {
-    try {
-      const updated = await api.setDefaultAccount(account.id)
-      setAccounts((items) => items.map((item) => ({ ...item, is_default: item.id === updated.id })))
-      if (selectedAccountId !== updated.id) selectAccount(updated.id)
-      setNotice(`“${account.display_name}”已设为默认账号`)
-      window.setTimeout(() => setNotice(''), 2600)
-    } catch (actionError) { setError(actionError instanceof Error ? actionError.message : '设置默认账号失败') }
   }
 
   const deleteAccount = async (account: ProviderAccountSummary) => {
     if (!window.confirm(`确定删除本地账号“${account.display_name}”吗？不会删除云端 DNS 数据。`)) return
     try {
       await api.deleteAccount(account.id)
-      const result = await api.listAccounts()
-      setAccounts(result)
-      if (selectedAccountId === account.id) {
-        const next = result.find((item) => item.is_default) ?? result[0]
-        if (next) selectAccount(next.id)
-        else {
-          setSelectedAccountId('')
-          setSelectedZone('')
-          setZones([])
-          const nextDomains = await api.listDomains()
-          setDomains(nextDomains)
-          setSelectedDomain(nextDomains[0]?.domain ?? '')
-        }
-      }
+      await refreshAccounts()
       setNotice('账号已从本地移除')
       window.setTimeout(() => setNotice(''), 2600)
     } catch (actionError) { setError(actionError instanceof Error ? actionError.message : '删除账号失败') }
@@ -270,14 +259,18 @@ export default function App() {
     accounts: '连接 DNS 提供商，集中管理你的域名。',
   }
   const connection = accountConnection(selectedAccount?.status)
-  const providerName = providers.find((provider) => provider.id === selectedAccount?.provider)?.name ?? 'DNS 提供商'
+  const providerName = providers.find((provider) => provider.id === (selectedDomainInfo?.provider_id ?? selectedAccount?.provider))?.name ?? 'DNS 提供商'
   const recordTypes = [...new Set(records.map((record) => record.type))]
+  const domainOwnerLabel = (domain: DomainSummary) => {
+    const provider = providers.find((item) => item.id === (domain.provider_id ?? accounts.find((account) => account.id === domain.account_id)?.provider))?.name
+    return [provider, domain.account_name].filter(Boolean).join(' · ') || provider || 'GoDaddy'
+  }
   const domainCards = (items: DomainSummary[]) => items.map((domain) => {
     const state = domainConnection(domain.status)
-    return <button className="domain-card" type="button" key={domain.domain} onClick={() => selectDomain(domain.domain)}>
+    return <button className="domain-card" type="button" key={accountDomainKey(domain)} onClick={() => selectDomain(accountDomainKey(domain))}>
       <div className="domain-card-top"><span className="domain-card-icon"><Icon name="globe" size={23} /></span><span className={`status-badge tone-${state.tone}`}><span className="status-dot" />{state.label}</span></div>
       <strong className="domain-card-name">{domain.domain}</strong>
-      <span className="domain-card-provider">{providerName}</span>
+      <span className="domain-card-provider">{domainOwnerLabel(domain)}</span>
       <div className="domain-card-bottom"><span><strong>{domain.record_count}</strong> 条解析记录</span><span className="domain-card-open">管理解析<Icon name="arrow-right" size={16} /></span></div>
     </button>
   })
@@ -285,19 +278,20 @@ export default function App() {
   return (
     <div className="app-shell">
       <Sidebar
-        domains={domains}
-        selectedDomain={selectedDomain}
+        domains={visibleDomains}
+        selectedDomainKey={selectedDomainKey}
         onSelectDomain={selectDomain}
         accounts={accounts}
         selectedAccountId={selectedAccountId}
         onSelectAccount={selectAccount}
+        domainCount={visibleDomains.length}
         activeView={page}
         onSelectView={setPage}
       />
       <main className="main-content">
         <header className="topbar">
           <div className="breadcrumbs"><Icon name="overview" size={16} /><span>工作区</span><Icon name="chevron-right" size={14} /><strong>{viewTitles[page]}</strong></div>
-          <div className="account"><span className={`connection-label tone-${connection.tone}`}><span className="status-dot" />{connection.label}</span><span className="topbar-divider" /><span>{selectedAccount?.display_name ?? '本地工作区'}</span><span className="avatar">{(selectedAccount?.display_name ?? 'D').slice(0, 1)}</span></div>
+          <div className="account"><span className={`connection-label tone-${connection.tone}`}><span className="status-dot" />{connection.label}</span><span className="topbar-divider" /><span>{selectedAccount?.display_name ?? (accounts.length ? '全部账号' : '本地工作区')}</span><span className="avatar">{(selectedAccount?.display_name ?? 'D').slice(0, 1)}</span></div>
         </header>
 
         <div className="page-content">
@@ -305,32 +299,33 @@ export default function App() {
             <div><h1>{viewTitles[page]}</h1><p>{headingDescription[page]}</p></div>
             {page === 'records' && <button className="primary-button" type="button" onClick={openCreate} disabled={source.kind === 'none'}><Icon name="plus" size={18} />新增记录</button>}
             {page === 'accounts' && <button className="primary-button" type="button" onClick={() => setAccountDrawerOpen(true)}><Icon name="plus" size={18} />添加账号</button>}
-            {page === 'domains' && <span className="heading-count">共 {domains.length} 个域名</span>}
+            {page === 'domains' && <div className="heading-actions"><span className="heading-count">共 {visibleDomains.length} 个域名</span><button className="secondary-button refresh-button" type="button" onClick={() => { void refreshDomainList().catch(() => {}) }} disabled={domainSyncing}><Icon name="refresh" size={16} />{domainSyncing ? '同步中' : '同步域名'}</button></div>}
           </section>
 
           {error && <div className="alert error page-alert" role="alert"><Icon name="info" size={18} /><span>{error}</span><button type="button" onClick={() => setError('')} aria-label="关闭错误提示"><Icon name="close" size={16} /></button></div>}
           {notice && <div className="alert success page-alert" role="status"><Icon name="check" size={18} /><span>{notice}</span></div>}
+          {domainSyncFailures.length > 0 && <div className="alert error page-alert" role="status"><Icon name="info" size={18} /><span>部分账号域名同步失败：{domainSyncFailures.map((failure) => `${failure.account_name}（${failure.message}）`).join('；')}</span></div>}
 
           {page === 'records' && <section className="zone-panel" aria-label="当前域名概况">
             <div className="zone-identity">
               <span className="zone-icon"><Icon name="globe" size={30} /></span>
-              <div className="zone-copy"><span className="zone-label">当前管理域名</span><div className="zone-select-wrap"><select value={selectedDomain} onChange={(event) => selectDomain(event.target.value)} aria-label="选择域名" disabled={!domains.length}>{!domains.length && <option value="">尚未选择域名</option>}{domains.map((domain) => <option key={domain.domain} value={domain.domain}>{domain.domain}</option>)}</select><Icon name="chevron-down" size={18} /></div><span className="zone-provider"><Icon name="server" size={13} />{providerName}<span className="context-dot" />{selectedAccount?.display_name ?? '尚未连接账号'}</span></div>
+              <div className="zone-copy"><span className="zone-label">当前管理域名</span><div className="zone-select-wrap"><select value={selectedDomainKey} onChange={(event) => selectDomain(event.target.value)} aria-label="选择域名" disabled={!visibleDomains.length}>{!visibleDomains.length && <option value="">尚未选择域名</option>}{visibleDomains.map((domain) => <option key={accountDomainKey(domain)} value={accountDomainKey(domain)}>{domain.domain}{domain.account_name ? ` · ${domain.account_name}` : ''}</option>)}</select><Icon name="chevron-down" size={18} /></div><span className="zone-provider"><Icon name="server" size={13} />{providerName}<span className="context-dot" />{selectedAccount?.display_name ?? '尚未连接账号'}</span></div>
             </div>
             <div className="zone-record-summary"><span className="zone-record-number">{loading ? '—' : records.length}<small>条解析记录</small></span><div className="type-distribution" aria-label="记录类型分布">{recordTypes.length ? recordTypes.map((type) => <span key={type} className={`distribution-segment type-${type.toLowerCase()}`} style={{ flex: records.filter((record) => record.type === type).length }} title={`${type}：${records.filter((record) => record.type === type).length} 条`} />) : <span className="distribution-segment" />}</div><span className="zone-types">{recordTypes.length ? recordTypes.join(' / ') : '选择域名后查看记录'}</span></div>
           </section>}
 
           {page === 'overview' && <>
             <section className="overview-summary" aria-label="DNS 概况">
-              <div className="overview-main-stat"><span className="overview-stat-icon"><Icon name="globe" size={27} /></span><div><span>当前账号的域名</span><strong>{domains.length}<small>个</small></strong></div></div>
+              <div className="overview-main-stat"><span className="overview-stat-icon"><Icon name="globe" size={27} /></span><div><span>已同步域名</span><strong>{visibleDomains.length}<small>个</small></strong></div></div>
               <div className="overview-stat"><span>已连接账号</span><strong>{accounts.filter((account) => account.status === 'active').length}<small> / {accounts.length}</small></strong></div>
               <div className="overview-stat"><span>当前域名的记录</span><strong>{records.length}<small>条</small></strong></div>
               <div className="overview-stat"><span>账号连接</span><strong className={`connection-text tone-${connection.tone}`}><span className="status-dot" />{connection.label}</strong></div>
             </section>
-            <section className="overview-panel"><div className="section-heading"><div><h2>域名工作区</h2><p>选择一个域名，开始管理解析。</p></div><button className="text-button" type="button" onClick={() => setPage('domains')}>全部域名<Icon name="arrow-right" size={16} /></button></div><div className="domain-grid">{domainCards(domains.slice(0, 3))}</div>{domains.length === 0 && <div className="empty-state"><Icon name="globe" size={32} /><strong>从连接你的第一个账号开始</strong><span>连接 DNS 提供商后，你的域名会显示在这里。</span><button className="secondary-button" type="button" onClick={() => setPage('accounts')}>管理账号</button></div>}</section>
+            <section className="overview-panel"><div className="section-heading"><div><h2>域名工作区</h2><p>选择一个域名，开始管理解析。</p></div><button className="text-button" type="button" onClick={() => setPage('domains')}>全部域名<Icon name="arrow-right" size={16} /></button></div><div className="domain-grid">{domainCards(visibleDomains.slice(0, 3))}</div>{visibleDomains.length === 0 && <div className="empty-state"><Icon name="globe" size={32} /><strong>从连接你的第一个账号开始</strong><span>连接 DNS 提供商后，域名会显示在这里。</span><button className="secondary-button" type="button" onClick={() => setPage('accounts')}>管理账号</button></div>}</section>
             <div className="overview-bottom"><Icon name="shield" size={18} /><span>当前工作区的域名和解析记录按提供商账号独立管理。</span></div>
           </>}
 
-          {page === 'domains' && <section className="domain-grid domain-grid-page" aria-label="域名列表">{domainCards(domains)}{domains.length === 0 && <div className="empty-state"><Icon name="globe" size={32} /><strong>还没有可管理的域名</strong><span>连接 DNS 提供商账号后，域名会显示在这里。</span><button className="secondary-button" type="button" onClick={() => setPage('accounts')}>去管理账号</button></div>}</section>}
+          {page === 'domains' && <section className="domain-grid domain-grid-page" aria-label="域名列表">{domainCards(visibleDomains)}{visibleDomains.length === 0 && <div className="empty-state"><Icon name="globe" size={32} /><strong>{domainSyncing ? '正在同步域名' : '还没有可管理的域名'}</strong><span>{domainSyncing ? '正在读取各账号的域名列表。' : '连接 DNS 提供商账号后，域名会显示在这里。'}</span><button className="secondary-button" type="button" onClick={() => setPage('accounts')}>去管理账号</button></div>}</section>}
 
           {page === 'records' && <>
             <section className="records-card">
@@ -350,11 +345,11 @@ export default function App() {
             {activityLoading ? <div className="loading" role="status"><span className="loading-spinner" />正在读取变更记录…</div> : activityError ? <div className="empty-state error-state" role="alert"><Icon name="info" size={30} /><strong>变更记录读取失败</strong><span>{activityError}</span></div> : activity.length ? <div className="activity-table"><div className="activity-heading"><span>操作</span><span>域名</span><span>变化说明</span><span>时间</span><span>结果</span></div>{activity.map((entry) => <div className="activity-row" key={`${entry.id}:${entry.created_at}`}><span className={`activity-kind kind-${entry.action}`}><Icon name={entry.action === 'create' ? 'plus' : entry.action === 'update' ? 'edit' : 'trash'} size={14} />{entry.action === 'create' ? '新增' : entry.action === 'update' ? '更新' : '删除'}</span><strong>{entry.domain}</strong><span data-label="变化说明">{entry.summary}</span><time data-label="时间" dateTime={entry.created_at}>{new Date(entry.created_at).toLocaleString('zh-CN')}</time><span className={`activity-result result-${entry.status}`} data-label="结果">{entry.status === 'success' ? '完成' : '失败'}</span></div>)}</div> : <div className="empty-state"><span className="empty-icon"><Icon name="activity" size={28} /></span><strong>每一次变更，从这里回看</strong><span>新增、编辑或删除解析记录后，操作会显示在这里。</span><button className="secondary-button" type="button" onClick={() => setPage('records')}>查看解析记录<Icon name="arrow-right" size={15} /></button></div>}
           </section>}
 
-          {page === 'accounts' && <><section className="records-card account-view-card"><div className="records-heading"><div><h2>已添加的账号</h2><span className="count-badge">{accounts.length}</span></div><span className="section-meta">凭证加密保存</span></div><AccountTable accounts={accounts} providers={providers} onVerify={verifyAccount} onSetDefault={setDefaultAccount} onDelete={deleteAccount} /></section><section className="provider-section"><div className="section-heading"><div><h2>DNS 提供商</h2><p>一个工作区，连接你的 DNS 服务。</p></div></div><div className="provider-grid">{providers.map((provider) => <div className={`provider-card ${provider.implemented ? 'is-supported' : ''}`} key={provider.id}><span className={`provider-mark provider-${provider.id}`}><Icon name="globe" size={20} /></span><strong>{provider.name}</strong><span className={`provider-availability ${provider.implemented ? 'available' : ''}`}>{provider.implemented ? '已支持' : '即将支持'}</span></div>)}</div></section></>}
+          {page === 'accounts' && <><section className="records-card account-view-card"><div className="records-heading"><div><h2>已添加的账号</h2><span className="count-badge">{accounts.length}</span></div><span className="section-meta">凭证加密保存</span></div><AccountTable accounts={accounts} providers={providers} onVerify={verifyAccount} onDelete={deleteAccount} /></section><section className="provider-section"><div className="section-heading"><div><h2>DNS 提供商</h2><p>一个工作区，连接你的 DNS 服务。</p></div></div><div className="provider-grid">{providers.map((provider) => <div className={`provider-card ${provider.implemented ? 'is-supported' : ''}`} key={provider.id}><span className={`provider-mark provider-${provider.id}`}><Icon name="globe" size={20} /></span><strong>{provider.name}</strong><span className={`provider-availability ${provider.implemented ? 'available' : ''}`}>{provider.implemented ? '已支持' : '即将支持'}</span></div>)}</div></section></>}
           <footer className="workspace-footer"><span>解析中枢</span><span>让连接井然有序</span></footer>
         </div>
       </main>
-      <RecordDrawer open={drawerOpen} record={editingRecord} provider={selectedAccount?.provider ?? 'godaddy'} onClose={() => setDrawerOpen(false)} onSubmit={saveRecord} />
+      <RecordDrawer open={drawerOpen} record={editingRecord} provider={selectedAccount?.provider ?? selectedDomainInfo?.provider_id ?? 'godaddy'} onClose={() => setDrawerOpen(false)} onSubmit={saveRecord} />
       <AccountDrawer open={accountDrawerOpen} providers={providers} onClose={() => setAccountDrawerOpen(false)} onSubmit={createAccount} />
     </div>
   )
