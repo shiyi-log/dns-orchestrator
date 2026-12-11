@@ -14,10 +14,11 @@ class DNSService:
     def __init__(self, settings: Settings):
         self.settings = settings
         self.client = None if settings.godaddy_demo_mode else GoDaddyClient(settings)
-        self._records = {domain.domain: demo_records(domain.domain) for domain in demo_domains()}
-        self._activities: list[ActivityEntry] = [
-            ActivityEntry(**entry) for entry in demo_activity()
-        ]
+        self._records: dict[str, list[DNSRecord]] = {}
+        self._activities: list[ActivityEntry] = []
+        if settings.godaddy_demo_mode:
+            self._records = {domain.domain: demo_records(domain.domain) for domain in demo_domains()}
+            self._activities = [ActivityEntry(**entry) for entry in demo_activity()]
 
     def list_domains(self) -> list[DomainSummary]:
         if self.settings.godaddy_demo_mode:

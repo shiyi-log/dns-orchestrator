@@ -12,6 +12,7 @@ from rest_framework.test import APIClient
 from backend.app.config import Settings
 from backend.app.service import DNSService
 from backend.dns_api import services as services_module
+from backend.dns_api.account_service import AccountService
 
 
 pytestmark = pytest.mark.django_db
@@ -61,3 +62,18 @@ def test_demo_write_creates_activity_entry():
     assert response.status_code == 201
     assert response.json()["name"] == "api"
     assert activity.json()[0]["action"] == "create"
+
+
+def test_real_mode_starts_with_empty_activity(monkeypatch):
+    settings = Settings(
+        godaddy_pat="pat-test",
+        godaddy_demo_mode=False,
+        account_encryption_key="test-encryption-key",
+    )
+    monkeypatch.setattr(services_module, "service", DNSService(settings))
+    monkeypatch.setattr(services_module, "account_service", AccountService(settings))
+
+    activity = APIClient().get("/api/activity")
+
+    assert activity.status_code == 200
+    assert activity.json() == []
