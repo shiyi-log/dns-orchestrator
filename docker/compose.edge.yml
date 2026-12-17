@@ -1,0 +1,12 @@
+services:
+  frontend:
+    networks:
+      default: {}
+      edge:
+        aliases:
+          - dns-orchestrator-web
+
+networks:
+  edge:
+    external: true
+    name: dns-orchestrator-edge

@@ -4,11 +4,12 @@ import Icon from './Icon'
 interface Props {
   accounts: ProviderAccountSummary[]
   providers: ProviderMetadata[]
+  onEdit: (account: ProviderAccountSummary) => void
   onVerify: (account: ProviderAccountSummary) => void
   onDelete: (account: ProviderAccountSummary) => void
 }
 
-export default function AccountTable({ accounts, providers, onVerify, onDelete }: Props) {
+export default function AccountTable({ accounts, providers, onEdit, onVerify, onDelete }: Props) {
   const providerName = (id: string) => providers.find((provider) => provider.id === id)?.name ?? id
   return (
     <div className="account-table-shell">
@@ -22,7 +23,7 @@ export default function AccountTable({ accounts, providers, onVerify, onDelete }
               <td data-label="连接状态"><span className={`status status-${account.status}`} title={account.last_error ?? undefined}><span className="status-dot" />{account.status === 'active' ? '已连接' : account.status === 'error' ? '连接异常' : account.status === 'disabled' ? '已停用' : '待验证'}</span></td>
               <td data-label="域名数量"><span className="account-zone-count">{account.zone_count}</span><span className="table-unit"> 个域名</span></td>
               <td className="account-verified-at" data-label="最近验证">{account.last_verified_at ? <time dateTime={account.last_verified_at}>{new Date(account.last_verified_at).toLocaleString('zh-CN')}</time> : '未验证'}</td>
-              <td data-label="操作"><div className="actions account-actions"><button className="text-button" type="button" onClick={() => onVerify(account)} aria-label={`验证账号 ${account.display_name}`}><Icon name="refresh" size={14} />验证</button><button className="text-button danger-text" type="button" onClick={() => onDelete(account)} aria-label={`删除账号 ${account.display_name}`}><Icon name="trash" size={14} />删除</button></div></td>
+              <td data-label="操作"><div className="actions account-actions"><button className="text-button" type="button" onClick={() => onEdit(account)} aria-label={`编辑账号 ${account.display_name}`}><Icon name="edit" size={14} />编辑</button><button className="text-button" type="button" onClick={() => onVerify(account)} aria-label={`验证账号 ${account.display_name}`}><Icon name="refresh" size={14} />验证</button><button className="text-button danger-text" type="button" onClick={() => onDelete(account)} aria-label={`删除账号 ${account.display_name}`}><Icon name="trash" size={14} />删除</button></div></td>
             </tr>
           ))}
           {accounts.length === 0 && <tr><td className="empty-cell" colSpan={6}><div className="account-empty"><Icon name="accounts" size={28} /><strong>尚未连接 DNS 账号</strong><span>点击“添加账号”，连接你的 DNS 提供商。</span></div></td></tr>}

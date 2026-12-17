@@ -13,7 +13,11 @@ from .models import ActivityEntry, DNSRecord, DomainSummary, RecordCreate, Recor
 class DNSService:
     def __init__(self, settings: Settings):
         self.settings = settings
-        self.client = None if settings.godaddy_demo_mode else GoDaddyClient(settings)
+        self.client = (
+            GoDaddyClient(settings)
+            if not settings.godaddy_demo_mode and (settings.godaddy_pat or "").strip()
+            else None
+        )
         self._records: dict[str, list[DNSRecord]] = {}
         self._activities: list[ActivityEntry] = []
         if settings.godaddy_demo_mode:
@@ -26,18 +30,23 @@ class DNSService:
             for domain in domains:
                 domain.record_count = len(self._records.get(domain.domain, []))
             return domains
-        return self.client.list_domains()
+        return self.client.list_domains() if self.client is not None else []
+
+    def _require_client(self) -> GoDaddyClient:
+        if self.client is None:
+            raise GoDaddyAPIError(409, "未配置 GoDaddy 凭证，请先在账号管理中添加 DNS 提供商账号")
+        return self.client
 
     def list_records(self, domain: str) -> list[DNSRecord]:
         if self.settings.godaddy_demo_mode:
             return list(self._records.get(domain, []))
-        return self.client.list_records(domain)
+        return self._require_client().list_records(domain)
 
     def create_record(self, domain: str, record: RecordCreate) -> DNSRecord:
         created = (
             self._demo_create(domain, record)
             if self.settings.godaddy_demo_mode
-            else self.client.create_record(domain, record)
+            else self._require_client().create_record(domain, record)
         )
         self._record_activity("create", domain, created, "新增")
         return created
@@ -46,7 +55,7 @@ class DNSService:
         updated = (
             self._demo_update(domain, record_id, record)
             if self.settings.godaddy_demo_mode
-            else self.client.update_record(domain, record_id, record)
+            else self._require_client().update_record(domain, record_id, record)
         )
         self._record_activity("update", domain, updated, "更新")
         return updated
@@ -56,7 +65,7 @@ class DNSService:
             records = self._records.get(domain, [])
             self._records[domain] = [record for record in records if record.id != record_id]
         else:
-            self.client.delete_record(domain, record_id)
+            self._require_client().delete_record(domain, record_id)
         self._activities.insert(
             0,
             ActivityEntry(
@@ -71,6 +80,27 @@ class DNSService:
 
     def activity(self) -> list[ActivityEntry]:
         return list(self._activities)
+
+    @classmethod
+    def for_demo_session(cls, session) -> DNSService:
+        """模拟记录只在当前会话中恢复，不读取提供商账号。"""
+        instance = cls(Settings(godaddy_demo_mode=True))
+        snapshot = session.get("dns_samples")
+        if snapshot:
+            instance._records = {
+                name: [DNSRecord(**item) for item in entries]
+                for name, entries in snapshot["records"].items()
+            }
+            instance._activities = [ActivityEntry(**item) for item in snapshot["activities"]]
+        return instance
+
+    def save_demo_session(self, session) -> None:
+        if not self.settings.godaddy_demo_mode:
+            raise ValueError("只允许保存模拟记录")
+        session["dns_samples"] = {
+            "records": {name: [item.model_dump() for item in items] for name, items in self._records.items()},
+            "activities": [item.model_dump() for item in self._activities[:100]],
+        }
 
     def _demo_create(self, domain: str, record: RecordCreate) -> DNSRecord:
         created = DNSRecord(id=f"demo-{uuid4().hex[:8]}", **record.model_dump())

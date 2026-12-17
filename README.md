@@ -56,7 +56,10 @@ Docker Compose 会构建 Django/Gunicorn 后端和 Nginx 前端容器。默认�
 DJANGO_SECRET_KEY=替换为稳定的高熵随机值
 ACCOUNT_ENCRYPTION_KEY=替换为稳定的Fernet密钥
 DJANGO_DEBUG=false
-GODADDY_DEMO_MODE=true
+GODADDY_DEMO_MODE=false
+APP_AUTH_REQUIRED=true
+APP_LOGIN_USERNAME=admin
+APP_LOGIN_PASSWORD_HASH_B64=替换为下方生成的密码哈希
 ```
 
 可使用本地 Python 环境生成密钥：
@@ -64,6 +67,7 @@ GODADDY_DEMO_MODE=true
 ```bash
 uv run python -c 'from django.core.management.utils import get_random_secret_key; print(get_random_secret_key())'
 uv run python -c 'from cryptography.fernet import Fernet; print(Fernet.generate_key().decode())'
+uv run python backend/manage.py shell -c 'import base64, getpass; from django.contrib.auth.hashers import make_password; print(base64.b64encode(make_password(getpass.getpass()).encode()).decode())'
 ```
 
 请将 `.env` 保存在安全位置并备份 `ACCOUNT_ENCRYPTION_KEY`。应用会用它解密数据库内已保存的提供商凭证；更换密钥前必须先完成凭证迁移，否则原凭证将无法解密。然后构建并启动：
@@ -73,9 +77,13 @@ docker compose up -d --build
 docker compose ps
 ```
 
-默认只绑定本机回环地址。可在 `.env` 中设置 `DNS_PORT=8080`，将入口改为 `http://localhost:8080`。当前应用不提供用户登录鉴权；需要从公网访问时，应先通过具备访问控制的反向代理接入，不要直接暴露 Compose 入口。
+默认只绑定本机回环地址。可在 `.env` 中设置 `DNS_PORT=8080`，将入口改为 `http://localhost:8080`。生产 Compose 部署应设置 `APP_AUTH_REQUIRED=true`、`APP_LOGIN_USERNAME` 和由 Django `make_password` 生成后再进行 Base64 编码的 `APP_LOGIN_PASSWORD_HASH_B64`。登录使用 Django 会话 Cookie 与 CSRF 保护，健康检查和登录入口保持公开。需要从公网访问时，应先通过 HTTPS 反向代理接入，不要直接暴露 Compose 入口。
 
-发布版本也会提供 GHCR 镜像。设置镜像前缀和版本后可拉取并启动预构建镜像：
+在「账号管理」中选择「进入演示模式」，顶部会出现「退出演示模式」。演示记录保存在本次会话中，退出会清空模拟改动、保留登录并回到正式账号管理。免登录演示站点只能退出到提示页或重新进入演示。正式模式允许从空工作区开始，使用「添加账号」接入提供商，无需全局 GoDaddy PAT。已有演示库切换正式部署时，请备份后为 `DNS_DATA_VOLUME` 指定独立的新卷，升级时保持该值不变。
+
+已有 Caddy 的服务器可使用 [共享入口示例](docker/Caddyfile.example)。创建外部网络 `dns-orchestrator-edge`，仅将 Caddy 和前端加入该网络。在 `.env` 设置 `COMPOSE_FILE=docker-compose.yml:docker/compose.edge.yml`、`DJANGO_ALLOWED_HOSTS=127.0.0.1,localhost,backend,你的域名`、`DJANGO_TRUST_HTTPS_PROXY=true` 和两个安全 Cookie 开关。将示例域名替换为实际地址，校验后重载 Caddy。启用后请从 HTTPS 域名登录。
+
+部署登录和模式切换功能时请使用当前源码构建。选择预构建镜像时需先确认该版本包含所需的功能。可按以下方式设置镜像前缀和版本：
 
 ```dotenv
 DNS_IMAGE_PREFIX=ghcr.io/shiyi-log/dns-orchestrator
@@ -105,6 +113,10 @@ echo "$GHCR_TOKEN" | docker login ghcr.io -u GITHUB_USER --password-stdin
 | Cloudflare | `token`：API Token；`account_id`：可选，用于按账户筛选域名 | `Zone → Zone → Read`，以及 `Zone → DNS → Read` / `Edit`。DNS `Edit` 包含读取和列表操作。Token 的资源范围需包含要管理的域名。 |
 | 阿里云 DNS | `access_key_id`、`access_key_secret`：RAM 用户的 AccessKey | 查询可使用 `AliyunDNSReadOnlyAccess`；管理记录可使用 `AliyunDNSFullAccess`，或仅授权所需 DNS API 的自定义策略。 |
 | 腾讯云 DNSPod | `secret_id`、`secret_key`：腾讯云 API 密钥 | 查询可使用 `QcloudDNSPodReadOnlyAccess`；管理记录可使用 `QcloudDNSPodFullAccess`，也可通过 CAM 策略限制域名和操作。此处使用腾讯云密钥，不使用旧版 DNSPod `login_token`。 |
+
+Cloudflare 支持 OAuth 登录授权。在 Cloudflare 中创建一个 OAuth 客户端，设置回调地址 `http://localhost:5173/api/oauth/cloudflare/callback`，启用授权码和刷新令牌，并为 DNS 管理配置 `dns.write`、`zone.read` 与 `offline_access` scope。将 Client ID、Client Secret 和完全匹配的回调 URL 配置到 `.env` 的 `CLOUDFLARE_OAUTH_CLIENT_ID`、`CLOUDFLARE_OAUTH_CLIENT_SECRET` 和 `CLOUDFLARE_OAUTH_REDIRECT_URI`。账号管理页的「连接 Cloudflare」和添加 Cloudflare 抽屉中的授权按钮随后会可用。OAuth access token 和 refresh token 加密保存在本地数据库，访问令牌到期时由后端刷新。自建部署需把回调地址替换为实际站点源下的 `/api/oauth/cloudflare/callback`，并在 Cloudflare OAuth 客户端使用完全相同的地址。HTTPS 部署时设置 `DJANGO_SESSION_COOKIE_SECURE=true` 与 `DJANGO_CSRF_COOKIE_SECURE=true`；Compose 默认本机 HTTP 部署将两者设为 `false`。
+
+GoDaddy DNS API 当前仍需手动生成并粘贴 PAT。阿里云 DNS OpenAPI 和腾讯云 DNSPod 当前保留 AccessKey 或 API 密钥接入方式。
 
 阿里云适配器使用 `DescribeDomains`、`DescribeDomainRecords`、`DescribeDomainRecordInfo` 查询域名和记录，使用 `AddDomainRecord`、`UpdateDomainRecord`、`DeleteDomainRecord` 管理记录。腾讯云适配器使用 `DescribeDomainList`、`DescribeRecordList`、`DescribeRecord`、`CreateRecord`、`ModifyRecord`、`DeleteRecord`。配置自定义权限策略时应包含实际需要的动作；阿里云更新和删除记录前还需要读取记录详情，以核对记录所属域名。
 

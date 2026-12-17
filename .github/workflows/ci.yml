@@ -102,6 +102,9 @@ jobs:
       COMPOSE_PROJECT_NAME: dns-ci
       DNS_PORT: '8088'
       GODADDY_DEMO_MODE: 'true'
+      APP_AUTH_REQUIRED: 'false'
+      APP_LOGIN_USERNAME: ci
+      APP_LOGIN_PASSWORD_HASH_B64: Y2ktb25seS1ub3QtaGFzaA==
       ACCOUNT_ENCRYPTION_KEY: ci-only-account-encryption-key
       DJANGO_SECRET_KEY: ci-only-django-secret-key
     steps:

@@ -24,6 +24,8 @@ def test_factory_builds_real_provider_adapter_even_when_godaddy_demo_is_enabled(
 
     assert isinstance(adapter, adapter_class)
     assert adapter.capabilities().implemented is True
+    if provider == "cloudflare":
+        assert adapter.token_provider is None
     repository.decrypt.assert_called_once_with(account)
 
 
@@ -37,6 +39,17 @@ def test_factory_uses_live_godaddy_for_real_credentials_when_global_demo_mode_is
     assert isinstance(adapter, GoDaddyAdapter)
     assert adapter.demo_mode is False
     repository.decrypt.assert_called_once_with(account)
+
+
+def test_factory_uses_refreshing_access_token_for_cloudflare_oauth_credentials():
+    account = SimpleNamespace(id="account-1", pk="account-1", provider="cloudflare", api_base="")
+    repository = Mock()
+    repository.decrypt.return_value = {"auth_mode": "oauth", "token": "access-token", "refresh_token": "refresh-token"}
+
+    adapter = ProviderFactory(repository).for_account(account)
+
+    assert isinstance(adapter, CloudflareAdapter)
+    assert adapter.token_provider is not None
 
 
 def test_factory_keeps_synthetic_godaddy_credentials_in_demo_mode():

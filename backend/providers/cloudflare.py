@@ -25,6 +25,7 @@ class CloudflareAdapter(DNSProviderAdapter):
         credential_values: dict[str, str],
         http_client: Optional[httpx.Client] = None,
         sleeper: Callable[[float], None] = time.sleep,
+        token_provider: Optional[Callable[[], str]] = None,
     ):
         self.account = account
         self.credential_values = credential_values
@@ -35,6 +36,7 @@ class CloudflareAdapter(DNSProviderAdapter):
         self.api_base = api_base if api_base.endswith("/client/v4") else f"{api_base}/client/v4"
         self.http = http_client or httpx.Client(timeout=15)
         self.sleeper = sleeper
+        self.token_provider = token_provider
 
     def verify_connection(self) -> ProviderStatus:
         try:
@@ -191,6 +193,8 @@ class CloudflareAdapter(DNSProviderAdapter):
     def _request(
         self, method: str, path: str, *, params: Optional[dict[str, Any]] = None, json: Optional[dict[str, Any]] = None,
     ) -> dict[str, Any]:
+        if self.token_provider is not None:
+            self.token = self.token_provider()
         attempts = 2 if method == "GET" else 1
         for attempt in range(attempts):
             try:

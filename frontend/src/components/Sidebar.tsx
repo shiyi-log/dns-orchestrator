@@ -32,7 +32,7 @@ export default function Sidebar({ domains, selectedDomainKey, onSelectDomain, ac
   const currentAccount = resolveSelectedAccount(accounts, selectedAccountId, currentDomain?.account_id)
   const domainStatus = currentDomain?.status
   const domainStatusLabel = domainStatus ? (domainStatusLabels[domainStatus.toLowerCase()] ?? domainStatus) : domains.length ? '状态未知' : '等待连接'
-  const accountStatusLabel = currentAccount?.status === 'active' ? '已连接' : currentAccount?.status === 'error' ? '连接异常' : currentAccount?.status === 'disabled' ? '已停用' : currentAccount ? '待验证' : '本地演示'
+  const accountStatusLabel = currentAccount?.status === 'active' ? '已连接' : currentAccount?.status === 'error' ? '连接异常' : currentAccount?.status === 'disabled' ? '已停用' : currentAccount ? '待验证' : '未连接'
 
   return (
     <aside className="sidebar" aria-label="主导航">

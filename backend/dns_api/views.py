@@ -3,9 +3,22 @@ from rest_framework.decorators import api_view
 from rest_framework.exceptions import ValidationError
 from rest_framework.response import Response
 from pydantic import ValidationError as ModelValidationError
+import os
+import secrets
+import time
+from urllib.parse import urlencode
+
+import httpx
+from django.http import HttpResponseRedirect, JsonResponse
+from django.views.decorators.csrf import csrf_protect
+from django.conf import settings as django_settings
+from django.contrib.sessions.models import Session
+from django.db import DatabaseError
+from django.middleware.csrf import get_token, rotate_token
 
 from backend.app.godaddy_client import GoDaddyAPIError
 from backend.providers.factory import UnsupportedProviderError
+from .auth import auth_configured, auth_response, authenticate, current_user, parse_json_body, user_payload
 from .account_serializers import AccountCreateSerializer, AccountRecordSerializer, AccountSummarySerializer, AccountUpdateSerializer
 from .account_service import PROVIDER_METADATA
 from . import services
@@ -25,9 +38,176 @@ def _error_response(exc: GoDaddyAPIError):
 
 @api_view(["GET"])
 def health(request):
-    settings = services.service.settings
-    ready = settings.godaddy_demo_mode or bool(settings.godaddy_pat)
-    return Response({"status": "ok" if ready else "degraded", "demo_mode": settings.godaddy_demo_mode, "ready": ready})
+    # 真实多账号工作区可以为空。就绪检查只验证应用依赖，不请求外部 DNS 服务。
+    ready = not django_settings.APP_AUTH_REQUIRED or auth_configured()
+    try:
+        Session.objects.exists()
+    except DatabaseError:
+        ready = False
+    return Response(
+        {"status": "ok" if ready else "degraded", "demo_mode": django_settings.DNS_DEFAULT_DEMO_MODE, "ready": ready},
+        status=200 if ready else 503,
+    )
+
+
+@api_view(["GET"])
+def csrf_token(request):
+    return auth_response({"csrf_token": get_token(request)})
+
+
+@csrf_protect
+def auth_login(request):
+    if request.method != "POST":
+        return JsonResponse({"detail": "Method not allowed"}, status=405)
+    if not django_settings.APP_AUTH_REQUIRED:
+        return auth_response(user_payload(request))
+    if not auth_configured():
+        return auth_response({"detail": "登录配置不完整"}, status=503)
+    payload = parse_json_body(request)
+    username = str(payload.get("username", "")).strip()
+    password = str(payload.get("password", ""))
+    if not authenticate(username, password):
+        return auth_response({"detail": "用户名或密码错误"}, status=401)
+    request.session.flush()
+    rotate_token(request)
+    request.session["dns_authenticated"] = True
+    request.session["dns_username"] = username
+    request.session["dns_display_name"] = django_settings.APP_LOGIN_DISPLAY_NAME
+    request.session.set_expiry(60 * 60 * 12)
+    return auth_response(user_payload(request))
+
+
+def auth_me(request):
+    user = current_user(request)
+    if django_settings.APP_AUTH_REQUIRED and user is None:
+        return auth_response({"detail": "请先登录"}, status=401)
+    return auth_response(user_payload(request))
+
+
+@csrf_protect
+def auth_mode(request):
+    if request.method != "POST":
+        return auth_response({"detail": "仅支持 POST"}, status=405)
+    if not django_settings.APP_AUTH_REQUIRED or not current_user(request):
+        return auth_response({"detail": "登录后才能切换工作区"}, status=403)
+    demo = parse_json_body(request).get("demo_mode")
+    if not isinstance(demo, bool):
+        return auth_response({"detail": "请指定工作区模式"}, status=400)
+    if not demo and services.service.settings.godaddy_demo_mode:
+        return auth_response({"detail": "需先配置正式工作区的账号加密密钥"}, status=409)
+    # 保留登录状态，失效旧页面的会话和未完成的第三方授权。
+    request.session.cycle_key()
+    for key in ("dns_samples", "cloudflare_oauth_state", "cloudflare_oauth_redirect_uri"):
+        request.session.pop(key, None)
+    request.session["dns_demo"] = demo
+    rotate_token(request)
+    return auth_response(user_payload(request))
+
+
+@csrf_protect
+def auth_logout(request):
+    if request.method != "POST":
+        return JsonResponse({"detail": "Method not allowed"}, status=405)
+    request.session.flush()
+    return auth_response({"authenticated": False, "user": None})
+
+
+@api_view(["GET"])
+def oauth_status(request):
+    client_id = os.getenv("CLOUDFLARE_OAUTH_CLIENT_ID", "").strip()
+    client_secret = os.getenv("CLOUDFLARE_OAUTH_CLIENT_SECRET", "").strip()
+    return Response({"cloudflare": {"configured": bool(client_id and client_secret)}})
+
+
+@csrf_protect
+def oauth_start(request, provider: str):
+    if request.method != "POST":
+        return JsonResponse({"detail": "Method not allowed"}, status=405)
+    if provider != "cloudflare":
+        return JsonResponse({"detail": "此提供商暂不支持网页登录授权"}, status=400)
+    client_id = os.getenv("CLOUDFLARE_OAUTH_CLIENT_ID", "").strip()
+    client_secret = os.getenv("CLOUDFLARE_OAUTH_CLIENT_SECRET", "").strip()
+    if not client_id or not client_secret:
+        return JsonResponse({"detail": "Cloudflare OAuth 客户端尚未配置"}, status=503)
+    state = secrets.token_urlsafe(32)
+    request.session["cloudflare_oauth_state"] = state
+    request.session["cloudflare_oauth_redirect_uri"] = _oauth_redirect_uri(request)
+    query = urlencode({
+        "client_id": client_id,
+        "redirect_uri": request.session["cloudflare_oauth_redirect_uri"],
+        "response_type": "code",
+        "scope": "dns.write zone.read offline_access",
+        "state": state,
+    })
+    return JsonResponse({"authorization_url": f"https://dash.cloudflare.com/oauth2/auth?{query}"})
+
+
+def oauth_callback(request, provider: str):
+    if request.method != "GET":
+        return JsonResponse({"detail": "Method not allowed"}, status=405)
+    if provider != "cloudflare":
+        return JsonResponse({"detail": "此提供商暂不支持网页登录授权"}, status=400)
+    state = request.GET.get("state", "")
+    expected_state = request.session.pop("cloudflare_oauth_state", "")
+    redirect_uri = request.session.pop("cloudflare_oauth_redirect_uri", "")
+    code = request.GET.get("code", "")
+    if not expected_state or not secrets.compare_digest(state, expected_state) or not code:
+        return JsonResponse({"detail": "Cloudflare 授权状态无效或已过期"}, status=400)
+
+    client_id = os.getenv("CLOUDFLARE_OAUTH_CLIENT_ID", "").strip()
+    client_secret = os.getenv("CLOUDFLARE_OAUTH_CLIENT_SECRET", "").strip()
+    try:
+        response = httpx.post(
+            "https://dash.cloudflare.com/oauth2/token",
+            data={"grant_type": "authorization_code", "code": code, "redirect_uri": redirect_uri},
+            auth=httpx.BasicAuth(client_id, client_secret),
+            timeout=15,
+        )
+        response.raise_for_status()
+        payload = response.json()
+        access_token = str(payload["access_token"])
+        refresh_token = str(payload["refresh_token"])
+        expires_in = int(payload["expires_in"])
+        scopes = set(str(payload.get("scope", "")).split())
+        if not {"dns.write", "zone.read", "offline_access"}.issubset(scopes):
+            raise ValueError("Cloudflare OAuth client did not grant the required scopes")
+    except (httpx.HTTPError, ValueError, KeyError, TypeError):
+        return JsonResponse({"detail": "Cloudflare 授权失败，请检查应用配置和授权范围"}, status=400)
+
+    from backend.app.accounts import AccountCredential
+
+    summary = services.account_service.create_account(
+        provider="cloudflare",
+        display_name="Cloudflare",
+        credential=AccountCredential(provider="cloudflare", values={
+            "auth_mode": "oauth",
+            "token": access_token,
+            "refresh_token": refresh_token,
+            "expires_at": str(int(time.time()) + expires_in),
+        }),
+    )
+    return HttpResponseRedirect(f"{_frontend_origin(request)}/?cloudflare_authorized={summary.id}")
+
+
+def _frontend_origin(request):
+    redirect_uri = os.getenv("CLOUDFLARE_OAUTH_REDIRECT_URI", "").strip()
+    if redirect_uri:
+        from urllib.parse import urlsplit
+        parsed = urlsplit(redirect_uri)
+        return f"{parsed.scheme}://{parsed.netloc}"
+    origin = request.headers.get("Origin", "")
+    allowed = set(services.account_service.settings.cors_origin_list)
+    if origin in allowed:
+        return origin.rstrip("/")
+    forwarded_proto = request.headers.get("X-Forwarded-Proto", request.scheme)
+    return f"{forwarded_proto}://{request.get_host()}"
+
+
+def _oauth_redirect_uri(request):
+    configured = os.getenv("CLOUDFLARE_OAUTH_REDIRECT_URI", "").strip()
+    if configured:
+        return configured
+    return f"{_frontend_origin(request)}/api/oauth/cloudflare/callback"
 
 
 @api_view(["GET"])

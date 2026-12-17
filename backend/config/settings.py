@@ -1,3 +1,4 @@
+import base64
 import os
 from pathlib import Path
 
@@ -6,9 +7,21 @@ from backend.app.config import get_settings
 
 BASE_DIR = Path(__file__).resolve().parents[2]
 settings = get_settings()
+DNS_DEFAULT_DEMO_MODE = settings.godaddy_demo_mode
 
 SECRET_KEY = os.getenv("DJANGO_SECRET_KEY", "local-development-only")
 DEBUG = os.getenv("DJANGO_DEBUG", "false").lower() in {"1", "true", "yes"}
+APP_AUTH_REQUIRED = os.getenv("APP_AUTH_REQUIRED", "false").lower() in {"1", "true", "yes"}
+APP_LOGIN_USERNAME = os.getenv("APP_LOGIN_USERNAME", "").strip()
+APP_LOGIN_PASSWORD_HASH = os.getenv("APP_LOGIN_PASSWORD_HASH", "").strip()
+if not APP_LOGIN_PASSWORD_HASH:
+    encoded_password_hash = os.getenv("APP_LOGIN_PASSWORD_HASH_B64", "").strip()
+    if encoded_password_hash:
+        try:
+            APP_LOGIN_PASSWORD_HASH = base64.b64decode(encoded_password_hash, validate=True).decode("utf-8")
+        except (ValueError, UnicodeDecodeError):
+            APP_LOGIN_PASSWORD_HASH = ""
+APP_LOGIN_DISPLAY_NAME = os.getenv("APP_LOGIN_DISPLAY_NAME", "管理员").strip() or "管理员"
 ALLOWED_HOSTS = [
     host.strip()
     for host in os.getenv(
@@ -23,6 +36,7 @@ WSGI_APPLICATION = "backend.config.wsgi.application"
 ASGI_APPLICATION = "backend.config.asgi.application"
 
 INSTALLED_APPS = [
+    "django.contrib.sessions",
     "corsheaders",
     "rest_framework",
     "backend.accounts",
@@ -31,8 +45,25 @@ INSTALLED_APPS = [
 
 MIDDLEWARE = [
     "corsheaders.middleware.CorsMiddleware",
+    "django.contrib.sessions.middleware.SessionMiddleware",
+    "backend.dns_api.auth.SessionAuthenticationMiddleware",
     "django.middleware.common.CommonMiddleware",
+    "backend.dns_api.auth.SessionCsrfMiddleware",
 ]
+
+SESSION_COOKIE_HTTPONLY = True
+SESSION_COOKIE_SAMESITE = "Lax"
+SESSION_COOKIE_SECURE = os.getenv("DJANGO_SESSION_COOKIE_SECURE", str(not DEBUG)).lower() in {"1", "true", "yes"}
+CSRF_COOKIE_SAMESITE = "Lax"
+CSRF_COOKIE_SECURE = os.getenv("DJANGO_CSRF_COOKIE_SECURE", str(not DEBUG)).lower() in {"1", "true", "yes"}
+SESSION_ENGINE = "django.contrib.sessions.backends.db"
+
+if os.getenv("DJANGO_TRUST_HTTPS_PROXY", "").lower() == "true":
+    # 仅在入口代理重写协议头、后端没有公网端口时启用。
+    SECURE_PROXY_SSL_HEADER = ("HTTP_X_FORWARDED_PROTO", "https")
+    SESSION_COOKIE_SECURE = CSRF_COOKIE_SECURE = True
+    SESSION_COOKIE_NAME = "__Host-dns_session"
+    CSRF_COOKIE_NAME = "__Host-dns_csrf"
 
 DATABASES = {
     "default": {

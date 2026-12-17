@@ -1,5 +1,6 @@
 import { useEffect, useMemo, useState } from 'react'
-import { api } from './api'
+import type { FormEvent } from 'react'
+import { api, type AuthSession } from './api'
 import { accountDomainKey, resolveRecordSource, resolveSelectedAccount, syncAccountDomains, withDomainSyncState } from './recordSource'
 import Sidebar, { type ViewKey } from './components/Sidebar'
 import RecordDrawer from './components/RecordDrawer'
@@ -8,7 +9,7 @@ import AccountDrawer from './components/AccountDrawer'
 import AccountTable from './components/AccountTable'
 import Icon from './components/Icon'
 import { accountConnection, domainConnection } from './presentation'
-import type { ActivityEntry, DNSRecord, DomainSummary, ProviderAccountSummary, ProviderMetadata, RecordDraft } from './types'
+import type { AccountCreate, AccountUpdate, ActivityEntry, DNSRecord, DomainSummary, ProviderAccountSummary, ProviderMetadata, RecordDraft } from './types'
 
 const viewTitles: Record<ViewKey, string> = {
   overview: '运行概览',
@@ -18,7 +19,28 @@ const viewTitles: Record<ViewKey, string> = {
   accounts: '账号管理',
 }
 
-export default function App() {
+const demoExitKey = 'dns-demo-exited'
+
+function rememberDemoExit(exited: boolean) {
+  try {
+    if (exited) sessionStorage.setItem(demoExitKey, '1')
+    else sessionStorage.removeItem(demoExitKey)
+  } catch {
+    // 浏览器禁用网页存储时，本页仍可退出演示。
+  }
+}
+
+interface DashboardProps {
+  session: AuthSession
+  initialPage: ViewKey
+  onSessionChange: (session: AuthSession | null) => void
+  onDemoExit: () => void
+}
+
+function Dashboard({ session, initialPage, onSessionChange, onDemoExit }: DashboardProps) {
+  const { user, demo_mode: demoMode, login_required: loginRequired } = session
+  const [pendingAction, setPendingAction] = useState<'mode' | 'logout' | null>(null)
+  const [sessionError, setSessionError] = useState('')
   const [domains, setDomains] = useState<DomainSummary[]>([])
   const [selectedDomainKey, setSelectedDomainKey] = useState('')
   const [records, setRecords] = useState<DNSRecord[]>([])
@@ -38,7 +60,9 @@ export default function App() {
   const [domainSyncing, setDomainSyncing] = useState(false)
   const [domainSyncFailures, setDomainSyncFailures] = useState<Array<{ account_id: string; account_name: string; message: string }>>([])
   const [accountDrawerOpen, setAccountDrawerOpen] = useState(false)
-  const [page, setPage] = useState<ViewKey>('records')
+  const [editingAccount, setEditingAccount] = useState<ProviderAccountSummary | null>(null)
+  const [cloudflareOAuthConfigured, setCloudflareOAuthConfigured] = useState(false)
+  const [page, setPage] = useState<ViewKey>(initialPage)
   const [recordRevision, setRecordRevision] = useState(0)
 
   const selectedDomainInfo = domains.find((domain) => accountDomainKey(domain) === selectedDomainKey)
@@ -61,6 +85,13 @@ export default function App() {
         if (!active) return
         setAccounts(accountResult)
         setProviders(providerResult)
+        if (!demoMode) setCloudflareOAuthConfigured(await api.cloudflareOAuthConfigured().catch(() => false))
+        const authorizedAccountId = new URL(window.location.href).searchParams.get('cloudflare_authorized')
+        if (!demoMode && authorizedAccountId) {
+          window.history.replaceState({}, '', window.location.pathname)
+          setNotice('Cloudflare 已授权并连接')
+          window.setTimeout(() => setNotice(''), 2600)
+        }
         if (accountResult.length) {
           const result = await syncAccountDomains(accountResult, api.listZones)
           if (!active) return
@@ -75,6 +106,7 @@ export default function App() {
         } else {
           const result = await api.listDomains()
           if (active) {
+            if (!demoMode && !result.length) setPage((current) => current === 'records' ? 'accounts' : current)
             setDomains(result)
             setSelectedDomainKey(result[0] ? accountDomainKey(result[0]) : '')
             setLoading(false)
@@ -224,11 +256,18 @@ export default function App() {
     await refreshDomainList(result, nextFilter)
   }
 
-  const createAccount = async (payload: Parameters<typeof api.createAccount>[0]) => {
-    await api.createAccount(payload)
+  const saveAccount = async (payload: AccountCreate | AccountUpdate) => {
+    if (editingAccount) await api.updateAccount(editingAccount.id, payload)
+    else if ('provider' in payload) await api.createAccount(payload)
+    else throw new Error('新增账号信息不完整。')
     await refreshAccounts()
-    setNotice('账号已保存，可点击“验证连接”检查凭证')
+    setNotice(editingAccount ? '账号已更新' : '账号已保存，可点击“验证连接”检查凭证')
     window.setTimeout(() => setNotice(''), 2600)
+  }
+
+  const openAccountDrawer = (account: ProviderAccountSummary | null = null) => {
+    setEditingAccount(account)
+    setAccountDrawerOpen(true)
   }
 
   const verifyAccount = async (account: ProviderAccountSummary) => {
@@ -251,12 +290,33 @@ export default function App() {
     } catch (actionError) { setError(actionError instanceof Error ? actionError.message : '删除账号失败') }
   }
 
+  const changeSession = async (action: 'mode' | 'logout') => {
+    if (pendingAction) return
+    setSessionError('')
+    setPendingAction(action)
+    try {
+      if (action === 'logout') {
+        await api.logout()
+        onSessionChange(null)
+      } else if (demoMode && !loginRequired) {
+        onDemoExit()
+      } else {
+        onSessionChange(await api.setDemoMode(!demoMode))
+      }
+    } catch (reason) {
+      const message = reason instanceof Error ? reason.message : '请稍后重试'
+      setSessionError(`${action === 'logout' ? '退出登录失败' : '切换工作区失败'}，${message}`)
+    } finally {
+      setPendingAction(null)
+    }
+  }
+
   const headingDescription: Record<ViewKey, string> = {
     overview: '域名、连接与解析，一处掌握。',
     domains: '从域名开始，连接你的每一项服务。',
     records: '让每一个域名，准确抵达。',
     activity: '每一次解析变更，都有迹可循。',
-    accounts: '连接 DNS 提供商，集中管理你的域名。',
+    accounts: demoMode ? '退出演示模式后即可连接 DNS 提供商。' : '连接 DNS 提供商，集中管理你的域名。',
   }
   const connection = accountConnection(selectedAccount?.status)
   const providerName = providers.find((provider) => provider.id === (selectedDomainInfo?.provider_id ?? selectedAccount?.provider))?.name ?? 'DNS 提供商'
@@ -291,14 +351,25 @@ export default function App() {
       <main className="main-content">
         <header className="topbar">
           <div className="breadcrumbs"><Icon name="overview" size={16} /><span>工作区</span><Icon name="chevron-right" size={14} /><strong>{viewTitles[page]}</strong></div>
-          <div className="account"><span className={`connection-label tone-${connection.tone}`}><span className="status-dot" />{connection.label}</span><span className="topbar-divider" /><span>{selectedAccount?.display_name ?? (accounts.length ? '全部账号' : '本地工作区')}</span><span className="avatar">{(selectedAccount?.display_name ?? 'D').slice(0, 1)}</span></div>
+          <div className="account">
+            <span className={`connection-label tone-${connection.tone}`}><span className="status-dot" />{connection.label}</span>
+            <span className="topbar-divider" />
+            <span>{selectedAccount?.display_name ?? (accounts.length ? '全部账号' : user?.display_name)}</span>
+            <span className="avatar">{(user?.display_name ?? 'D').slice(0, 1)}</span>
+            {loginRequired && <button className="logout-button" type="button" disabled={!!pendingAction} onClick={() => void changeSession('logout')}>{pendingAction === 'logout' ? '正在退出…' : '退出登录'}</button>}
+          </div>
         </header>
+        {demoMode && <div className="demo-banner">
+          <div><Icon name="shield" size={18} /><strong>演示模式</strong><span>解析变更仅用于演示，不会影响真实域名。</span></div>
+          <button type="button" disabled={!!pendingAction} onClick={() => void changeSession('mode')}>{pendingAction === 'mode' ? '正在退出…' : '退出演示模式'}</button>
+        </div>}
+        {sessionError && <div className="alert error session-error" role="alert">{sessionError}</div>}
 
         <div className="page-content">
-          <section className="page-heading">
+          <section className={page === 'accounts' ? 'page-heading accounts-heading' : 'page-heading'}>
             <div><h1>{viewTitles[page]}</h1><p>{headingDescription[page]}</p></div>
             {page === 'records' && <button className="primary-button" type="button" onClick={openCreate} disabled={source.kind === 'none'}><Icon name="plus" size={18} />新增记录</button>}
-            {page === 'accounts' && <button className="primary-button" type="button" onClick={() => setAccountDrawerOpen(true)}><Icon name="plus" size={18} />添加账号</button>}
+            {page === 'accounts' && !demoMode && <div className="heading-actions"><button className="secondary-button" type="button" disabled={!cloudflareOAuthConfigured} onClick={() => { void api.startCloudflareOAuth() }} title={cloudflareOAuthConfigured ? '通过 Cloudflare 登录授权' : '需要先配置 Cloudflare OAuth 客户端'}><Icon name="globe" size={16} />连接 Cloudflare</button><button className="primary-button" type="button" onClick={() => openAccountDrawer()}><Icon name="plus" size={18} />添加账号</button></div>}
             {page === 'domains' && <div className="heading-actions"><span className="heading-count">共 {visibleDomains.length} 个域名</span><button className="secondary-button refresh-button" type="button" onClick={() => { void refreshDomainList().catch(() => {}) }} disabled={domainSyncing}><Icon name="refresh" size={16} />{domainSyncing ? '同步中' : '同步域名'}</button></div>}
           </section>
 
@@ -345,12 +416,101 @@ export default function App() {
             {activityLoading ? <div className="loading" role="status"><span className="loading-spinner" />正在读取变更记录…</div> : activityError ? <div className="empty-state error-state" role="alert"><Icon name="info" size={30} /><strong>变更记录读取失败</strong><span>{activityError}</span></div> : activity.length ? <div className="activity-table"><div className="activity-heading"><span>操作</span><span>域名</span><span>变化说明</span><span>时间</span><span>结果</span></div>{activity.map((entry) => <div className="activity-row" key={`${entry.id}:${entry.created_at}`}><span className={`activity-kind kind-${entry.action}`}><Icon name={entry.action === 'create' ? 'plus' : entry.action === 'update' ? 'edit' : 'trash'} size={14} />{entry.action === 'create' ? '新增' : entry.action === 'update' ? '更新' : '删除'}</span><strong>{entry.domain}</strong><span data-label="变化说明">{entry.summary}</span><time data-label="时间" dateTime={entry.created_at}>{new Date(entry.created_at).toLocaleString('zh-CN')}</time><span className={`activity-result result-${entry.status}`} data-label="结果">{entry.status === 'success' ? '完成' : '失败'}</span></div>)}</div> : <div className="empty-state"><span className="empty-icon"><Icon name="activity" size={28} /></span><strong>每一次变更，从这里回看</strong><span>新增、编辑或删除解析记录后，操作会显示在这里。</span><button className="secondary-button" type="button" onClick={() => setPage('records')}>查看解析记录<Icon name="arrow-right" size={15} /></button></div>}
           </section>}
 
-          {page === 'accounts' && <><section className="records-card account-view-card"><div className="records-heading"><div><h2>已添加的账号</h2><span className="count-badge">{accounts.length}</span></div><span className="section-meta">凭证加密保存</span></div><AccountTable accounts={accounts} providers={providers} onVerify={verifyAccount} onDelete={deleteAccount} /></section><section className="provider-section"><div className="section-heading"><div><h2>DNS 提供商</h2><p>一个工作区，连接你的 DNS 服务。</p></div></div><div className="provider-grid">{providers.map((provider) => <div className={`provider-card ${provider.implemented ? 'is-supported' : ''}`} key={provider.id}><span className={`provider-mark provider-${provider.id}`}><Icon name="globe" size={20} /></span><strong>{provider.name}</strong><span className={`provider-availability ${provider.implemented ? 'available' : ''}`}>{provider.implemented ? '已支持' : '即将支持'}</span></div>)}</div></section></>}
+          {page === 'accounts' && demoMode && <section className="records-card">
+            <div className="records-heading"><h2>演示账号</h2><button className="text-button" type="button" onClick={() => setPage('records')}>查看演示记录<Icon name="arrow-right" size={16} /></button></div>
+            <div className="account-empty"><Icon name="accounts" size={28} /><strong>{accounts[0]?.display_name ?? '演示工作区'}</strong><span>演示模式仅使用示例数据，无法添加或编辑提供商账号。</span></div>
+          </section>}
+          {page === 'accounts' && !demoMode && loginRequired && <div className="demo-entry">
+            <button className="text-button" type="button" disabled={!!pendingAction} onClick={() => void changeSession('mode')}>{pendingAction === 'mode' ? '正在进入…' : '进入演示模式'}<Icon name="arrow-right" size={15} /></button>
+          </div>}
+          {page === 'accounts' && !demoMode && <><section className="records-card account-view-card"><div className="records-heading"><div><h2>已添加的账号</h2><span className="count-badge">{accounts.length}</span></div><span className="section-meta">凭证加密保存</span></div><AccountTable accounts={accounts} providers={providers} onEdit={(account) => openAccountDrawer(account)} onVerify={verifyAccount} onDelete={deleteAccount} /></section><section className="provider-section"><div className="section-heading"><div><h2>DNS 提供商</h2><p>一个工作区，连接你的 DNS 服务。</p></div></div><div className="provider-grid">{providers.map((provider) => <div className={`provider-card ${provider.implemented ? 'is-supported' : ''}`} key={provider.id}><span className={`provider-mark provider-${provider.id}`}><Icon name="globe" size={20} /></span><strong>{provider.name}</strong><span className={`provider-availability ${provider.implemented ? 'available' : ''}`}>{provider.implemented ? '已支持' : '即将支持'}</span></div>)}</div></section></>}
           <footer className="workspace-footer"><span>解析中枢</span><span>让连接井然有序</span></footer>
         </div>
       </main>
       <RecordDrawer open={drawerOpen} record={editingRecord} provider={selectedAccount?.provider ?? selectedDomainInfo?.provider_id ?? 'godaddy'} onClose={() => setDrawerOpen(false)} onSubmit={saveRecord} />
-      <AccountDrawer open={accountDrawerOpen} providers={providers} onClose={() => setAccountDrawerOpen(false)} onSubmit={createAccount} />
+      {!demoMode && <AccountDrawer open={accountDrawerOpen} providers={providers} account={editingAccount} cloudflareOAuthConfigured={cloudflareOAuthConfigured} onClose={() => setAccountDrawerOpen(false)} onOAuthConnect={() => { void api.startCloudflareOAuth() }} onSubmit={saveAccount} />}
     </div>
   )
+}
+
+function LoginScreen({ onLogin }: { onLogin: (session: AuthSession) => void }) {
+  const [username, setUsername] = useState('')
+  const [password, setPassword] = useState('')
+  const [error, setError] = useState('')
+  const [submitting, setSubmitting] = useState(false)
+
+  const submit = async (event: FormEvent<HTMLFormElement>) => {
+    event.preventDefault()
+    setError('')
+    setSubmitting(true)
+    try {
+      const result = await api.login(username.trim(), password)
+      onLogin(result)
+    } catch (loginError) {
+      setError(loginError instanceof Error ? loginError.message : '登录失败，请检查账号和密码')
+    } finally {
+      setSubmitting(false)
+    }
+  }
+
+  return <main className="auth-shell">
+    <section className="auth-card" aria-labelledby="login-title">
+      <div className="auth-brand"><span className="brand-mark"><Icon name="globe" size={22} /></span><div><strong>解析中枢</strong><span>DNS Orchestrator</span></div></div>
+      <div className="auth-heading"><span className="auth-kicker">受控工作区</span><h1 id="login-title">登录管理台</h1><p>使用你的工作区账号继续管理域名与解析记录。</p></div>
+      <form className="auth-form" onSubmit={submit}>
+        <label><span>用户名</span><input value={username} onChange={(event) => setUsername(event.target.value)} autoComplete="username" autoFocus required placeholder="输入用户名" /></label>
+        <label><span>密码</span><input type="password" value={password} onChange={(event) => setPassword(event.target.value)} autoComplete="current-password" required placeholder="输入密码" /></label>
+        {error && <div className="auth-error" role="alert"><Icon name="info" size={16} />{error}</div>}
+        <button className="primary-button auth-submit" type="submit" disabled={submitting || !username.trim() || !password}>{submitting ? '正在登录…' : '登录'}</button>
+      </form>
+      <p className="auth-footnote"><Icon name="shield" size={14} />会话受 HttpOnly Cookie 保护</p>
+    </section>
+  </main>
+}
+
+export default function App() {
+  const [session, setSession] = useState<AuthSession | null>(null)
+  const [initialPage, setInitialPage] = useState<ViewKey>('records')
+  const [demoExited, setDemoExited] = useState(() => {
+    try { return sessionStorage.getItem(demoExitKey) === '1' } catch { return false }
+  })
+  const [checkingSession, setCheckingSession] = useState(true)
+
+  useEffect(() => {
+    const expireSession = () => setSession(null)
+    window.addEventListener('dns-auth-expired', expireSession)
+    let active = true
+    api.currentUser()
+      .then((result) => { if (active) setSession(result.authenticated ? result : null) })
+      .catch(() => { if (active) setSession(null) })
+      .finally(() => { if (active) setCheckingSession(false) })
+    return () => {
+      active = false
+      window.removeEventListener('dns-auth-expired', expireSession)
+    }
+  }, [])
+
+  if (checkingSession) return <main className="auth-shell"><div className="auth-loading" role="status"><span className="loading-spinner" />正在检查登录状态…</div></main>
+  if (!session) return <LoginScreen onLogin={(result) => { setInitialPage('records'); setSession(result) }} />
+  if (demoExited && session.demo_mode && !session.login_required) return (
+    <main className="auth-shell">
+      <section className="auth-card" aria-labelledby="demo-exit-title">
+        <div className="auth-brand"><span className="brand-mark"><Icon name="logo" size={24} /></span><strong>解析中枢</strong></div>
+        <div className="auth-heading"><h1 id="demo-exit-title">已退出演示模式</h1><p>此站点只提供演示工作区。管理真实域名需要登录正式站点。</p></div>
+        <button className="primary-button auth-submit" type="button" onClick={() => { rememberDemoExit(false); setDemoExited(false) }}>重新进入演示模式</button>
+      </section>
+    </main>
+  )
+
+  // 模式变化时重新挂载，避免沿用另一工作区的账号、编辑抽屉或解析记录。
+  return <Dashboard
+    key={session.demo_mode ? 'demo' : 'real'}
+    session={session}
+    initialPage={initialPage}
+    onDemoExit={() => { rememberDemoExit(true); setDemoExited(true) }}
+    onSessionChange={(next) => {
+      setInitialPage(next && !next.demo_mode ? 'accounts' : 'records')
+      setSession(next)
+    }}
+  />
 }
