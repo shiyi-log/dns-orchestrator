@@ -12,8 +12,10 @@ import httpx
 from rest_framework.test import APIClient
 
 from backend.app.config import Settings
+from backend.app.accounts import AccountCredential
 from backend.accounts.models import ProviderAccount
 from backend.dns_api import services as services_module
+from backend.providers.base import ProviderStatus
 
 
 pytestmark = pytest.mark.django_db
@@ -123,6 +125,50 @@ def test_cloudflare_oauth_callback_rejects_empty_tokens_and_invalid_expiry(monke
 
     assert callback.status_code == 400
     assert not ProviderAccount.objects.filter(provider="cloudflare").exists()
+
+
+def test_verifying_cloudflare_account_preserves_refreshed_oauth_credentials(monkeypatch):
+    account_client()
+    service = services_module.account_service
+    summary = service.create_account(
+        provider="cloudflare",
+        display_name="Cloudflare OAuth",
+        credential=AccountCredential(provider="cloudflare", values={
+            "auth_mode": "oauth",
+            "token": "expired-access-token",
+            "refresh_token": "current-refresh-token",
+            "expires_at": "0",
+        }),
+    )
+    account = service._get_account(summary.id)
+    adapter = service.factory.for_account(account)
+    monkeypatch.setenv("CLOUDFLARE_OAUTH_CLIENT_ID", "client-id")
+    monkeypatch.setenv("CLOUDFLARE_OAUTH_CLIENT_SECRET", "client-secret")
+    monkeypatch.setattr("backend.providers.factory.httpx.post", lambda *args, **kwargs: httpx.Response(
+        200,
+        json={
+            "access_token": "refreshed-access-token",
+            "refresh_token": "rotated-refresh-token",
+            "expires_in": 3600,
+        },
+        request=httpx.Request("POST", "https://dash.cloudflare.com/oauth2/token"),
+    ))
+
+    def verify_connection():
+        assert adapter.token_provider() == "refreshed-access-token"
+        return ProviderStatus(provider="cloudflare", status="active", zone_count=1)
+
+    monkeypatch.setattr(adapter, "verify_connection", verify_connection)
+    monkeypatch.setattr(service.factory, "for_account", lambda _: adapter)
+
+    verified = service.verify(summary.id)
+
+    stored = ProviderAccount.objects.get(pk=summary.id)
+    credentials = service.repository.decrypt(stored)
+    assert verified.status == "active"
+    assert credentials["token"] == "refreshed-access-token"
+    assert credentials["refresh_token"] == "rotated-refresh-token"
+    assert int(credentials["expires_at"]) > 0
 
 
 def test_cloudflare_oauth_callback_rejects_invalid_state(monkeypatch):
