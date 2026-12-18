@@ -165,9 +165,17 @@ def oauth_callback(request, provider: str):
         )
         response.raise_for_status()
         payload = response.json()
-        access_token = str(payload["access_token"])
-        refresh_token = str(payload["refresh_token"])
+        access_token = payload["access_token"]
+        refresh_token = payload["refresh_token"]
         expires_in = int(payload["expires_in"])
+        if isinstance(payload["expires_in"], bool) or expires_in <= 0:
+            raise ValueError("Cloudflare OAuth token lifetime is invalid")
+        if not isinstance(access_token, str) or not access_token.strip():
+            raise ValueError("Cloudflare OAuth access token is invalid")
+        if not isinstance(refresh_token, str) or not refresh_token.strip():
+            raise ValueError("Cloudflare OAuth refresh token is invalid")
+        access_token = access_token.strip()
+        refresh_token = refresh_token.strip()
         scopes = set(str(payload.get("scope", "")).split())
         if not {"dns.write", "zone.read", "offline_access"}.issubset(scopes):
             raise ValueError("Cloudflare OAuth client did not grant the required scopes")

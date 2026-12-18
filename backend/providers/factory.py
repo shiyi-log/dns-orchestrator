@@ -82,7 +82,12 @@ class ProviderFactory:
                 raise ValueError("Cloudflare authorization refresh failed; reconnect the account") from None
             try:
                 expires_in = int(payload["expires_in"])
-                token = str(payload["access_token"])
+                token = payload["access_token"]
+                if isinstance(payload["expires_in"], bool) or expires_in <= 0:
+                    raise ValueError
+                if not isinstance(token, str) or not token.strip():
+                    raise ValueError
+                token = token.strip()
             except (ValueError, KeyError, TypeError):
                 raise ValueError("Cloudflare authorization refresh failed; reconnect the account") from None
 

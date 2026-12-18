@@ -52,7 +52,15 @@ def test_factory_uses_refreshing_access_token_for_cloudflare_oauth_credentials()
     assert adapter.token_provider is not None
 
 
-@pytest.mark.parametrize("payload", [{"expires_in": 3600}, {"access_token": "access-token"}])
+@pytest.mark.parametrize("payload", [
+    {"expires_in": 3600},
+    {"access_token": "access-token"},
+    {"access_token": None, "expires_in": 3600},
+    {"access_token": "", "expires_in": 3600},
+    {"access_token": "   ", "expires_in": 3600},
+    {"access_token": "access-token", "expires_in": 0},
+    {"access_token": "access-token", "expires_in": -1},
+])
 def test_factory_rejects_incomplete_cloudflare_oauth_refresh_payload(monkeypatch, payload):
     account = SimpleNamespace(pk="account-1", provider="cloudflare")
     current_account = SimpleNamespace(pk="account-1")
