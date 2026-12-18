@@ -53,6 +53,13 @@ class ProviderAccountRepository:
     def decrypt(self, account: ProviderAccount) -> dict[str, str]:
         return json.loads(decrypt_secret(account.credential_ciphertext, self.encryption_key))
 
+    def replace_credentials(self, account: ProviderAccount, values: dict[str, str]) -> None:
+        account.credential_ciphertext = encrypt_secret(
+            json.dumps(values, sort_keys=True),
+            self.encryption_key,
+        )
+        account.save(update_fields=["credential_ciphertext", "updated_at"])
+
     @transaction.atomic
     def set_default(self, account: ProviderAccount) -> ProviderAccount:
         ProviderAccount.objects.filter(workspace=account.workspace).update(is_default=False)

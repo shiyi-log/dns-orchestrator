@@ -1,4 +1,5 @@
 import os
+from urllib.parse import parse_qs, urlparse
 
 os.environ.setdefault("DJANGO_SETTINGS_MODULE", "backend.config.settings")
 
@@ -11,11 +12,20 @@ import httpx
 from rest_framework.test import APIClient
 
 from backend.app.config import Settings
+from backend.app.accounts import AccountCredential
 from backend.accounts.models import ProviderAccount
 from backend.dns_api import services as services_module
+from backend.providers.base import ProviderStatus
 
 
 pytestmark = pytest.mark.django_db
+
+
+@pytest.fixture(autouse=True)
+def account_routes(settings, monkeypatch):
+    # 使用账号接口测试提供商适配器，演示工作区另有独立路由和用例。
+    settings.DNS_DEFAULT_DEMO_MODE = False
+    monkeypatch.setattr(services_module, "account_service", services_module.account_service)
 
 
 def account_client():
@@ -50,6 +60,166 @@ def test_provider_metadata_marks_all_adapters_supported():
     assert providers["cloudflare"]["optional_credential_fields"] == ["account_id"]
 
 
+def test_cloudflare_oauth_callback_checks_state_and_stores_tokens_encrypted(monkeypatch):
+    client = account_client()
+    monkeypatch.setenv("CLOUDFLARE_OAUTH_CLIENT_ID", "client-id")
+    monkeypatch.setenv("CLOUDFLARE_OAUTH_CLIENT_SECRET", "client-secret")
+    monkeypatch.setattr("backend.dns_api.views._frontend_origin", lambda request: "http://testserver")
+    csrf = client.get("/api/csrf").json()["csrf_token"]
+    started = client.post("/api/oauth/cloudflare/start", HTTP_X_CSRFTOKEN=csrf)
+
+    assert started.status_code == 200
+    query = parse_qs(urlparse(started.json()["authorization_url"]).query)
+    assert query["client_id"] == ["client-id"]
+    assert query["scope"] == ["dns.write zone.read offline_access"]
+    assert query["redirect_uri"] == ["http://testserver/api/oauth/cloudflare/callback"]
+
+    import httpx
+    monkeypatch.setattr("backend.dns_api.views.httpx.post", lambda *args, **kwargs: httpx.Response(200, json={
+        "access_token": "access-test",
+        "refresh_token": "refresh-test",
+        "expires_in": 3600,
+        "scope": "dns.write zone.read offline_access",
+    }, request=httpx.Request("POST", "https://dash.cloudflare.com/oauth2/token")))
+    callback = client.get(f"/api/oauth/cloudflare/callback?code=auth-code&state={query['state'][0]}")
+
+    account = ProviderAccount.objects.get(provider="cloudflare")
+    credentials = services_module.account_service.repository.decrypt(account)
+    assert callback.status_code == 302
+    assert callback["Location"].startswith("http://testserver/?cloudflare_authorized=")
+    assert credentials["token"] == "access-test"
+    assert credentials["refresh_token"] == "refresh-test"
+    assert account.credential_ciphertext != "access-test"
+
+
+def test_cloudflare_oauth_callback_returns_to_frontend_when_callback_is_on_api_origin(monkeypatch):
+    client = account_client()
+    monkeypatch.setenv("CLOUDFLARE_OAUTH_CLIENT_ID", "client-id")
+    monkeypatch.setenv("CLOUDFLARE_OAUTH_CLIENT_SECRET", "client-secret")
+    monkeypatch.setenv("CLOUDFLARE_OAUTH_REDIRECT_URI", "http://localhost:8000/api/oauth/cloudflare/callback")
+    csrf = client.get("/api/csrf").json()["csrf_token"]
+    started = client.post(
+        "/api/oauth/cloudflare/start",
+        HTTP_X_CSRFTOKEN=csrf,
+        HTTP_ORIGIN="http://localhost:5173",
+    )
+    query = parse_qs(urlparse(started.json()["authorization_url"]).query)
+    assert query["redirect_uri"] == ["http://localhost:8000/api/oauth/cloudflare/callback"]
+    monkeypatch.setattr("backend.dns_api.views.httpx.post", lambda *args, **kwargs: httpx.Response(200, json={
+        "access_token": "access-test",
+        "refresh_token": "refresh-test",
+        "expires_in": 3600,
+        "scope": "dns.write zone.read offline_access",
+    }, request=httpx.Request("POST", "https://dash.cloudflare.com/oauth2/token")))
+
+    callback = client.get(f"/api/oauth/cloudflare/callback?code=auth-code&state={query['state'][0]}")
+
+    assert callback.status_code == 302
+    assert callback["Location"].startswith("http://localhost:5173/?cloudflare_authorized=")
+
+
+@pytest.mark.parametrize("invalid_fields", [
+    {"access_token": None},
+    {"access_token": ""},
+    {"access_token": "   "},
+    {"refresh_token": None},
+    {"refresh_token": ""},
+    {"expires_in": 0},
+    {"expires_in": -1},
+])
+def test_cloudflare_oauth_callback_rejects_empty_tokens_and_invalid_expiry(monkeypatch, invalid_fields):
+    client = account_client()
+    monkeypatch.setenv("CLOUDFLARE_OAUTH_CLIENT_ID", "client-id")
+    monkeypatch.setenv("CLOUDFLARE_OAUTH_CLIENT_SECRET", "client-secret")
+    csrf = client.get("/api/csrf").json()["csrf_token"]
+    started = client.post("/api/oauth/cloudflare/start", HTTP_X_CSRFTOKEN=csrf)
+    query = parse_qs(urlparse(started.json()["authorization_url"]).query)
+    payload = {
+        "access_token": "access-test",
+        "refresh_token": "refresh-test",
+        "expires_in": 3600,
+        "scope": "dns.write zone.read offline_access",
+        **invalid_fields,
+    }
+    monkeypatch.setattr("backend.dns_api.views.httpx.post", lambda *args, **kwargs: httpx.Response(
+        200,
+        json=payload,
+        request=httpx.Request("POST", "https://dash.cloudflare.com/oauth2/token"),
+    ))
+
+    callback = client.get(f"/api/oauth/cloudflare/callback?code=auth-code&state={query['state'][0]}")
+
+    assert callback.status_code == 400
+    assert not ProviderAccount.objects.filter(provider="cloudflare").exists()
+
+
+def test_verifying_cloudflare_account_preserves_refreshed_oauth_credentials(monkeypatch):
+    account_client()
+    service = services_module.account_service
+    summary = service.create_account(
+        provider="cloudflare",
+        display_name="Cloudflare OAuth",
+        credential=AccountCredential(provider="cloudflare", values={
+            "auth_mode": "oauth",
+            "token": "expired-access-token",
+            "refresh_token": "current-refresh-token",
+            "expires_at": "0",
+        }),
+    )
+    account = service._get_account(summary.id)
+    adapter = service.factory.for_account(account)
+    monkeypatch.setenv("CLOUDFLARE_OAUTH_CLIENT_ID", "client-id")
+    monkeypatch.setenv("CLOUDFLARE_OAUTH_CLIENT_SECRET", "client-secret")
+    monkeypatch.setattr("backend.providers.factory.httpx.post", lambda *args, **kwargs: httpx.Response(
+        200,
+        json={
+            "access_token": "refreshed-access-token",
+            "refresh_token": "rotated-refresh-token",
+            "expires_in": 3600,
+        },
+        request=httpx.Request("POST", "https://dash.cloudflare.com/oauth2/token"),
+    ))
+
+    def verify_connection():
+        assert adapter.token_provider() == "refreshed-access-token"
+        return ProviderStatus(provider="cloudflare", status="active", zone_count=1)
+
+    monkeypatch.setattr(adapter, "verify_connection", verify_connection)
+    monkeypatch.setattr(service.factory, "for_account", lambda _: adapter)
+
+    verified = service.verify(summary.id)
+
+    stored = ProviderAccount.objects.get(pk=summary.id)
+    credentials = service.repository.decrypt(stored)
+    assert verified.status == "active"
+    assert credentials["token"] == "refreshed-access-token"
+    assert credentials["refresh_token"] == "rotated-refresh-token"
+    assert int(credentials["expires_at"]) > 0
+
+
+def test_cloudflare_oauth_callback_rejects_invalid_state(monkeypatch):
+    client = account_client()
+    monkeypatch.setenv("CLOUDFLARE_OAUTH_CLIENT_ID", "client-id")
+    monkeypatch.setenv("CLOUDFLARE_OAUTH_CLIENT_SECRET", "client-secret")
+    csrf = client.get("/api/csrf").json()["csrf_token"]
+    client.post("/api/oauth/cloudflare/start", HTTP_X_CSRFTOKEN=csrf)
+
+    callback = client.get("/api/oauth/cloudflare/callback?code=auth-code&state=wrong-state")
+
+    assert callback.status_code == 400
+    assert ProviderAccount.objects.filter(provider="cloudflare").count() == 0
+
+
+def test_cloudflare_oauth_start_requires_csrf_token(monkeypatch):
+    monkeypatch.setenv("CLOUDFLARE_OAUTH_CLIENT_ID", "client-id")
+    monkeypatch.setenv("CLOUDFLARE_OAUTH_CLIENT_SECRET", "client-secret")
+    client = APIClient(enforce_csrf_checks=True)
+
+    response = client.post("/api/oauth/cloudflare/start")
+
+    assert response.status_code == 403
+
+
 def test_account_response_redacts_credentials_and_verification_updates_status():
     client = account_client()
     account = create_account(client, "生产 GoDaddy")
@@ -61,6 +231,34 @@ def test_account_response_redacts_credentials_and_verification_updates_status():
     assert verified.status_code == 200
     assert verified.json()["status"] == "active"
     assert verified.json()["zone_count"] >= 1
+
+
+def test_renaming_account_preserves_credentials_and_replacing_them_resets_verification():
+    client = account_client()
+    account = create_account(client, "原名称")
+    stored = ProviderAccount.objects.get(pk=account["id"])
+    original_ciphertext = stored.credential_ciphertext
+
+    renamed = client.patch(
+        f"/api/accounts/{account['id']}", {"display_name": "新名称"}, format="json"
+    )
+    stored.refresh_from_db()
+
+    assert renamed.status_code == 200
+    assert renamed.json()["display_name"] == "新名称"
+    assert stored.credential_ciphertext == original_ciphertext
+
+    replaced = client.patch(
+        f"/api/accounts/{account['id']}",
+        {"credential": {"token": "replacement-token"}},
+        format="json",
+    )
+    stored.refresh_from_db()
+
+    assert replaced.status_code == 200
+    assert stored.credential_ciphertext != original_ciphertext
+    assert stored.status == "unknown"
+    assert "credential" not in replaced.json()
 
 
 def test_default_switch_and_account_scoped_records_are_isolated():

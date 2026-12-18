@@ -5,6 +5,14 @@ from . import views
 
 urlpatterns = [
     path("health", views.health),
+    path("csrf", views.csrf_token),
+    path("auth/login", views.auth_login),
+    path("auth/me", views.auth_me),
+    path("auth/mode", views.auth_mode),
+    path("auth/logout", views.auth_logout),
+    path("oauth/status", views.oauth_status),
+    path("oauth/<str:provider>/start", views.oauth_start),
+    path("oauth/<str:provider>/callback", views.oauth_callback),
     path("domains", views.domains),
     path("domains/<str:domain>/records", views.records),
     path("domains/<str:domain>/records/<str:record_id>", views.record_detail),

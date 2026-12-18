@@ -225,7 +225,7 @@ class AccountService:
         account.last_zone_count = status.zone_count
         account.last_error = status.error or ""
         account.last_verified_at = datetime.now(timezone.utc) if status.status == "active" else account.last_verified_at
-        account.save()
+        account.save(update_fields=["status", "last_zone_count", "last_error", "last_verified_at", "updated_at"])
 
     @staticmethod
     def _summary(account: ProviderAccount) -> ProviderAccountSummary:

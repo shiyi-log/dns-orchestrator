@@ -1,10 +1,16 @@
+from dataclasses import replace
+
 from backend.app.config import get_settings
 from backend.app.service import DNSService
 from .account_service import AccountService
 
 
-service = DNSService(get_settings())
-account_service = AccountService(get_settings())
+# 演示使用单独的会话数据。切换时不修改其他用户正在使用的服务实例。
+_settings = get_settings()
+if _settings.godaddy_demo_mode and _settings.account_encryption_key:
+    _settings = replace(_settings, godaddy_demo_mode=False, godaddy_pat=None)
+service = DNSService(_settings)
+account_service = AccountService(_settings)
 
 
 def configure_account_service(settings):
