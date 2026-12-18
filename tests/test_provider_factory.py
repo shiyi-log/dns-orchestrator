@@ -52,6 +52,30 @@ def test_factory_uses_refreshing_access_token_for_cloudflare_oauth_credentials()
     assert adapter.token_provider is not None
 
 
+@pytest.mark.parametrize("payload", [{"expires_in": 3600}, {"access_token": "access-token"}])
+def test_factory_rejects_incomplete_cloudflare_oauth_refresh_payload(monkeypatch, payload):
+    account = SimpleNamespace(pk="account-1", provider="cloudflare")
+    current_account = SimpleNamespace(pk="account-1")
+    repository = Mock()
+    repository.decrypt.return_value = {
+        "auth_mode": "oauth",
+        "token": "expired-token",
+        "refresh_token": "refresh-token",
+        "expires_at": "0",
+    }
+    response = Mock()
+    response.json.return_value = payload
+    monkeypatch.setattr("backend.providers.factory.ProviderAccount.objects.get", lambda **kwargs: current_account)
+    monkeypatch.setattr("backend.providers.factory.httpx.post", lambda *args, **kwargs: response)
+    monkeypatch.setenv("CLOUDFLARE_OAUTH_CLIENT_ID", "client-id")
+    monkeypatch.setenv("CLOUDFLARE_OAUTH_CLIENT_SECRET", "client-secret")
+
+    with pytest.raises(ValueError, match="Cloudflare authorization refresh failed"):
+        ProviderFactory(repository)._cloudflare_access_token(account)
+
+    repository.replace_credentials.assert_not_called()
+
+
 def test_factory_keeps_synthetic_godaddy_credentials_in_demo_mode():
     account = SimpleNamespace(id="demo-account", provider="godaddy", api_base="https://api.godaddy.com")
     repository = Mock()

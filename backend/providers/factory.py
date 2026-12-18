@@ -78,9 +78,7 @@ class ProviderFactory:
                 )
                 response.raise_for_status()
                 payload = response.json()
-                token = payload["access_token"]
-                expires_in = int(payload["expires_in"])
-            except httpx.HTTPError:
+            except (httpx.HTTPError, ValueError):
                 raise ValueError("Cloudflare authorization refresh failed; reconnect the account") from None
             try:
                 expires_in = int(payload["expires_in"])
