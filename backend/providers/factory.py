@@ -91,8 +91,11 @@ class ProviderFactory:
             except (ValueError, KeyError, TypeError):
                 raise ValueError("Cloudflare authorization refresh failed; reconnect the account") from None
 
+            rotated_refresh_token = payload.get("refresh_token")
+            if not isinstance(rotated_refresh_token, str) or not rotated_refresh_token.strip():
+                rotated_refresh_token = refresh_token
             updated = {**credentials, "token": str(token), "expires_at": str(int(time.time()) + expires_in)}
-            updated["refresh_token"] = str(payload.get("refresh_token") or refresh_token)
+            updated["refresh_token"] = rotated_refresh_token.strip()
             self.repository.replace_credentials(current_account, updated)
             return updated["token"]
 

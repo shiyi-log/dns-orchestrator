@@ -84,6 +84,35 @@ def test_factory_rejects_incomplete_cloudflare_oauth_refresh_payload(monkeypatch
     repository.replace_credentials.assert_not_called()
 
 
+@pytest.mark.parametrize("rotated_refresh_token", [None, "", "   ", 123])
+def test_factory_preserves_current_cloudflare_refresh_token_when_rotation_is_invalid(monkeypatch, rotated_refresh_token):
+    account = SimpleNamespace(pk="account-1", provider="cloudflare")
+    current_account = SimpleNamespace(pk="account-1")
+    repository = Mock()
+    repository.decrypt.return_value = {
+        "auth_mode": "oauth",
+        "token": "expired-token",
+        "refresh_token": "current-refresh-token",
+        "expires_at": "0",
+    }
+    response = Mock()
+    response.json.return_value = {
+        "access_token": "new-access-token",
+        "refresh_token": rotated_refresh_token,
+        "expires_in": 3600,
+    }
+    monkeypatch.setattr("backend.providers.factory.ProviderAccount.objects.get", lambda **kwargs: current_account)
+    monkeypatch.setattr("backend.providers.factory.httpx.post", lambda *args, **kwargs: response)
+    monkeypatch.setenv("CLOUDFLARE_OAUTH_CLIENT_ID", "client-id")
+    monkeypatch.setenv("CLOUDFLARE_OAUTH_CLIENT_SECRET", "client-secret")
+
+    access_token = ProviderFactory(repository)._cloudflare_access_token(account)
+
+    assert access_token == "new-access-token"
+    updated = repository.replace_credentials.call_args.args[1]
+    assert updated["refresh_token"] == "current-refresh-token"
+
+
 def test_factory_keeps_synthetic_godaddy_credentials_in_demo_mode():
     account = SimpleNamespace(id="demo-account", provider="godaddy", api_base="https://api.godaddy.com")
     repository = Mock()
