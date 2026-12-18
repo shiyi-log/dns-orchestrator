@@ -2,6 +2,8 @@ import base64
 import os
 from pathlib import Path
 
+from corsheaders.defaults import default_headers
+
 from backend.app.config import get_settings
 
 
@@ -52,10 +54,15 @@ MIDDLEWARE = [
 ]
 
 SESSION_COOKIE_HTTPONLY = True
-SESSION_COOKIE_SAMESITE = "Lax"
+COOKIE_SAMESITE = os.getenv("DJANGO_COOKIE_SAMESITE", "Lax").strip().capitalize()
+if COOKIE_SAMESITE not in {"Lax", "Strict", "None"}:
+    COOKIE_SAMESITE = "Lax"
+SESSION_COOKIE_SAMESITE = COOKIE_SAMESITE
 SESSION_COOKIE_SECURE = os.getenv("DJANGO_SESSION_COOKIE_SECURE", str(not DEBUG)).lower() in {"1", "true", "yes"}
-CSRF_COOKIE_SAMESITE = "Lax"
+CSRF_COOKIE_SAMESITE = COOKIE_SAMESITE
 CSRF_COOKIE_SECURE = os.getenv("DJANGO_CSRF_COOKIE_SECURE", str(not DEBUG)).lower() in {"1", "true", "yes"}
+if COOKIE_SAMESITE == "None":
+    SESSION_COOKIE_SECURE = CSRF_COOKIE_SECURE = True
 SESSION_ENGINE = "django.contrib.sessions.backends.db"
 
 if os.getenv("DJANGO_TRUST_HTTPS_PROXY", "").lower() == "true":
@@ -81,6 +88,9 @@ LANGUAGE_CODE = "zh-hans"
 ROOT_URLCONF = "backend.config.urls"
 STATIC_URL = "static/"
 CORS_ALLOWED_ORIGINS = settings.cors_origin_list
+CORS_ALLOW_CREDENTIALS = True
+CORS_ALLOW_HEADERS = [*default_headers, "x-dns-mode"]
+CSRF_TRUSTED_ORIGINS = settings.cors_origin_list
 REST_FRAMEWORK = {
     "DEFAULT_RENDERER_CLASSES": [
         "rest_framework.renderers.JSONRenderer",

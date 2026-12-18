@@ -15,6 +15,23 @@ from rest_framework.test import APIClient
 pytestmark = pytest.mark.django_db
 
 
+def test_cors_allows_credentialed_cross_origin_api_headers(settings):
+    origin = settings.CORS_ALLOWED_ORIGINS[0]
+    response = APIClient().options(
+        "/api/auth/mode",
+        HTTP_ORIGIN=origin,
+        HTTP_ACCESS_CONTROL_REQUEST_METHOD="POST",
+        HTTP_ACCESS_CONTROL_REQUEST_HEADERS="content-type,x-csrftoken,x-dns-mode",
+    )
+
+    allowed_headers = {header.strip().lower() for header in response["Access-Control-Allow-Headers"].split(",")}
+    assert response.status_code == 200
+    assert response["Access-Control-Allow-Origin"] == origin
+    assert response["Access-Control-Allow-Credentials"] == "true"
+    assert {"content-type", "x-csrftoken", "x-dns-mode"}.issubset(allowed_headers)
+    assert origin in settings.CSRF_TRUSTED_ORIGINS
+
+
 @override_settings(
     APP_AUTH_REQUIRED=True,
     APP_LOGIN_USERNAME="admin",

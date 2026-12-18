@@ -23,14 +23,14 @@ async function request<T>(path: string, options?: RequestInit): Promise<T> {
   if (!path.startsWith('/auth/')) headers['X-DNS-Mode'] = workspaceMode
   if (!['GET', 'HEAD', 'OPTIONS', 'TRACE'].includes(method.toUpperCase())) {
     if (!csrfToken) {
-      const tokenResponse = await fetch(`${API_BASE}/csrf`, { credentials: 'same-origin' })
+      const tokenResponse = await fetch(`${API_BASE}/csrf`, { credentials: 'include' })
       if (tokenResponse.ok) csrfToken = (await tokenResponse.json()).csrf_token
     }
     if (csrfToken) headers['X-CSRFToken'] = csrfToken
   }
   const response = await fetch(`${API_BASE}${path}`, {
     ...options,
-    credentials: 'same-origin',
+    credentials: 'include',
     headers,
   })
   if (path === '/auth/login' || path === '/auth/logout' || path === '/auth/mode' || response.status === 403) csrfToken = ''

@@ -40,6 +40,8 @@ npm run dev
 
 打开 `http://localhost:5173`。默认 GoDaddy 演示账号会显示 `example.com` 和示例解析记录，不需要外部 Provider 凭证。`GODADDY_DEMO_MODE` 仅控制 GoDaddy；添加 Cloudflare、阿里云或腾讯云账号后会调用相应平台的真实 API。
 
+将前端与 API 配置为不同源时，可在前端构建环境设置 `VITE_API_BASE_URL`，例如 `http://localhost:8000/api`，并在后端 `.env` 的 `CORS_ORIGINS` 中列出完整的前端源。后端会为这些源启用带凭证 CORS、CSRF 信任及 `X-DNS-Mode` 预检头。若前端和 API 属于不同站点，需通过 HTTPS 部署并设置 `DJANGO_COOKIE_SAMESITE=None`，该设置会强制启用安全 Cookie。
+
 如果本机 npm 缓存权限异常，可以指定一个临时缓存目录：
 
 ```bash

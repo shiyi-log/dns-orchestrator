@@ -52,9 +52,14 @@ test('account record writes retain provider fields for create and update', async
 test('authentication requests use the session cookie and CSRF token', async () => {
   const originalFetch = globalThis.fetch
   const requests: Array<{ url: string, method: string, csrf: string | undefined, credentials: RequestCredentials | undefined }> = []
+  let csrfCredentials: RequestCredentials | undefined
   globalThis.fetch = async (input, options) => {
     const url = String(input)
-    if (url.endsWith('/csrf')) return new Response(JSON.stringify({ csrf_token: 'csrf-auth' }), { status: 200 })
+    if (url.endsWith('/auth/logout')) return new Response(null, { status: 204 })
+    if (url.endsWith('/csrf')) {
+      csrfCredentials = options?.credentials
+      return new Response(JSON.stringify({ csrf_token: 'csrf-auth' }), { status: 200 })
+    }
     requests.push({
       url,
       method: String(options?.method ?? 'GET'),
@@ -64,13 +69,17 @@ test('authentication requests use the session cookie and CSRF token', async () =
     return new Response(JSON.stringify({ authenticated: true, user: { username: 'admin', display_name: '管理员' } }), { status: 200 })
   }
   try {
+    await api.logout()
+    requests.length = 0
+    csrfCredentials = undefined
     await api.login('admin', 'password')
     await api.currentUser()
     assert.equal(requests.length, 2)
     assert.deepEqual(requests.map(({ url, method, credentials }) => ({ url, method, credentials })), [
-      { url: '/api/auth/login', method: 'POST', credentials: 'same-origin' },
-      { url: '/api/auth/me', method: 'GET', credentials: 'same-origin' },
+      { url: '/api/auth/login', method: 'POST', credentials: 'include' },
+      { url: '/api/auth/me', method: 'GET', credentials: 'include' },
     ])
+    assert.equal(csrfCredentials, 'include')
     assert.ok(requests[0].csrf)
   } finally {
     globalThis.fetch = originalFetch
@@ -95,7 +104,7 @@ test('切换成功后刷新 CSRF 并更新写请求模式，退出失败时保�
     assert.equal(headers.get('X-CSRFToken'), csrf)
     if (url === '/api/auth/mode') {
       assert.equal(options?.method, 'POST')
-      assert.equal(options.credentials, 'same-origin')
+      assert.equal(options.credentials, 'include')
       const body = JSON.parse(String(options.body))
       assert.deepEqual(body, { demo_mode: !session.demo_mode })
       if (!body.demo_mode && rejectExit) return Response.json({ detail: '退出失败' }, { status: 409 })
