@@ -92,6 +92,32 @@ def test_cloudflare_oauth_callback_checks_state_and_stores_tokens_encrypted(monk
     assert account.credential_ciphertext != "access-test"
 
 
+def test_cloudflare_oauth_callback_returns_to_frontend_when_callback_is_on_api_origin(monkeypatch):
+    client = account_client()
+    monkeypatch.setenv("CLOUDFLARE_OAUTH_CLIENT_ID", "client-id")
+    monkeypatch.setenv("CLOUDFLARE_OAUTH_CLIENT_SECRET", "client-secret")
+    monkeypatch.setenv("CLOUDFLARE_OAUTH_REDIRECT_URI", "http://localhost:8000/api/oauth/cloudflare/callback")
+    csrf = client.get("/api/csrf").json()["csrf_token"]
+    started = client.post(
+        "/api/oauth/cloudflare/start",
+        HTTP_X_CSRFTOKEN=csrf,
+        HTTP_ORIGIN="http://localhost:5173",
+    )
+    query = parse_qs(urlparse(started.json()["authorization_url"]).query)
+    assert query["redirect_uri"] == ["http://localhost:8000/api/oauth/cloudflare/callback"]
+    monkeypatch.setattr("backend.dns_api.views.httpx.post", lambda *args, **kwargs: httpx.Response(200, json={
+        "access_token": "access-test",
+        "refresh_token": "refresh-test",
+        "expires_in": 3600,
+        "scope": "dns.write zone.read offline_access",
+    }, request=httpx.Request("POST", "https://dash.cloudflare.com/oauth2/token")))
+
+    callback = client.get(f"/api/oauth/cloudflare/callback?code=auth-code&state={query['state'][0]}")
+
+    assert callback.status_code == 302
+    assert callback["Location"].startswith("http://localhost:5173/?cloudflare_authorized=")
+
+
 @pytest.mark.parametrize("invalid_fields", [
     {"access_token": None},
     {"access_token": ""},

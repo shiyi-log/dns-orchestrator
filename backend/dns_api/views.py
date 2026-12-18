@@ -132,6 +132,7 @@ def oauth_start(request, provider: str):
     state = secrets.token_urlsafe(32)
     request.session["cloudflare_oauth_state"] = state
     request.session["cloudflare_oauth_redirect_uri"] = _oauth_redirect_uri(request)
+    request.session["cloudflare_oauth_frontend_origin"] = _frontend_origin(request)
     query = urlencode({
         "client_id": client_id,
         "redirect_uri": request.session["cloudflare_oauth_redirect_uri"],
@@ -150,6 +151,7 @@ def oauth_callback(request, provider: str):
     state = request.GET.get("state", "")
     expected_state = request.session.pop("cloudflare_oauth_state", "")
     redirect_uri = request.session.pop("cloudflare_oauth_redirect_uri", "")
+    frontend_origin = request.session.pop("cloudflare_oauth_frontend_origin", "")
     code = request.GET.get("code", "")
     if not expected_state or not secrets.compare_digest(state, expected_state) or not code:
         return JsonResponse({"detail": "Cloudflare 授权状态无效或已过期"}, status=400)
@@ -194,19 +196,19 @@ def oauth_callback(request, provider: str):
             "expires_at": str(int(time.time()) + expires_in),
         }),
     )
-    return HttpResponseRedirect(f"{_frontend_origin(request)}/?cloudflare_authorized={summary.id}")
+    return HttpResponseRedirect(f"{frontend_origin or _frontend_origin(request)}/?cloudflare_authorized={summary.id}")
 
 
 def _frontend_origin(request):
-    redirect_uri = os.getenv("CLOUDFLARE_OAUTH_REDIRECT_URI", "").strip()
-    if redirect_uri:
+    configured = os.getenv("CLOUDFLARE_OAUTH_FRONTEND_ORIGIN", "").strip()
+    if configured:
         from urllib.parse import urlsplit
-        parsed = urlsplit(redirect_uri)
+        parsed = urlsplit(configured)
         return f"{parsed.scheme}://{parsed.netloc}"
-    origin = request.headers.get("Origin", "")
+    origin = request.headers.get("Origin", "").rstrip("/")
     allowed = set(services.account_service.settings.cors_origin_list)
     if origin in allowed:
-        return origin.rstrip("/")
+        return origin
     forwarded_proto = request.headers.get("X-Forwarded-Proto", request.scheme)
     return f"{forwarded_proto}://{request.get_host()}"
 
