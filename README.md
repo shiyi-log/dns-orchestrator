@@ -162,6 +162,8 @@ DELETE /v3/domains/zones/{zone}/dns-records/{recordId}
 
 ## 项目接口
 
+完整的请求字段、响应结构、认证流程和 curl 示例参见 [API 文档](docs/API.md)。
+
 ```text
 GET    /api/health
 GET    /api/domains
