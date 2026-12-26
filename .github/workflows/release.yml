@@ -21,6 +21,8 @@ concurrency:
 jobs:
   prepare:
     name: Validate release identity
+    # 个人仓库同步组织仓库的标签及原始附件，避免标签推送触发重复构建。
+    if: github.event_name != 'push' || github.repository != 'shiyi-log/dns-orchestrator'
     runs-on: ubuntu-latest
     timeout-minutes: 5
     outputs:
@@ -43,9 +45,11 @@ jobs:
             echo "Tag must point to the selected workflow commit ($GITHUB_SHA)" >&2
             exit 1
           fi
-          echo "tag=$RELEASE_TAG" >> "$GITHUB_OUTPUT"
-          echo "version=$version" >> "$GITHUB_OUTPUT"
-          echo "image_prefix=ghcr.io/${GITHUB_REPOSITORY,,}" >> "$GITHUB_OUTPUT"
+          {
+            echo "tag=$RELEASE_TAG"
+            echo "version=$version"
+            echo "image_prefix=ghcr.io/${GITHUB_REPOSITORY,,}"
+          } >> "$GITHUB_OUTPUT"
 
   ci:
     name: CI gate
