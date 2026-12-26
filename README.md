@@ -16,10 +16,10 @@
 
 ## 快速启动
 
-项目使用 `uv` 管理 Python 环境，Node 负责前端依赖。
+项目支持 Python 3.11 至 3.13，使用 `uv` 管理 Python 环境。Docker 镜像使用 Python 3.12，前端构建使用 Node.js 24。原先使用 Python 3.9 或 3.10 的开发环境，请先切换到受支持的版本，再运行 `uv sync --locked`。
 
 ```bash
-uv sync
+uv sync --locked
 cp .env.example .env
 
 # 首次启用账号管理时，为 ACCOUNT_ENCRYPTION_KEY 设置一个稳定的 Fernet 密钥或高熵秘密。
@@ -34,7 +34,7 @@ uv run python backend/manage.py runserver 127.0.0.1:8000
 
 ```bash
 cd frontend
-npm install
+npm ci
 npm run dev
 ```
 
@@ -45,7 +45,7 @@ npm run dev
 如果本机 npm 缓存权限异常，可以指定一个临时缓存目录：
 
 ```bash
-npm_config_cache=/tmp/dns-orchestrator-npm-cache npm install
+npm_config_cache=/tmp/dns-orchestrator-npm-cache npm ci
 ```
 
 ## Docker 部署
@@ -220,7 +220,7 @@ npm run build --prefix frontend
 
 当前自动化验证覆盖本地演示模式、四个平台的模拟 HTTP 响应、阿里云和腾讯云请求签名、分页、错误处理以及记录增删改。没有配置真实平台凭证时，这些测试不代表真实账号和生产域名已经验收；本次实现验证未修改生产 DNS 记录。
 
-GitHub Actions CI 会在 pull request、`main` 分支推送和手动 dispatch 时运行 Django 检查与迁移检查、后端 pytest、前端单元测试与构建，并验证 Docker 镜像启动后的 API 和 SPA 响应。Python 3.9 与 3.12、Node.js 24 和锁定依赖均纳入检查。
+GitHub Actions CI 会在 pull request、`main` 分支推送和手动 dispatch 时运行 Django 检查与迁移检查、后端 pytest、前端单元测试与构建，并验证 Docker 镜像启动后的 API 和 SPA 响应。Python 3.11、3.12 和 3.13、Node.js 24 和锁定依赖均纳入检查。
 
 ### 发布流程
 
