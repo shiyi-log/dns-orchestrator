@@ -45,11 +45,7 @@ jobs:
             echo "Tag must point to the selected workflow commit ($GITHUB_SHA)" >&2
             exit 1
           fi
-          {
-            echo "tag=$RELEASE_TAG"
-            echo "version=$version"
-            echo "image_prefix=ghcr.io/${GITHUB_REPOSITORY,,}"
-          } >> "$GITHUB_OUTPUT"
+          printf '%s\n' "tag=$RELEASE_TAG" "version=$version" "image_prefix=ghcr.io/${GITHUB_REPOSITORY,,}" >> "$GITHUB_OUTPUT"
 
   ci:
     name: CI gate
