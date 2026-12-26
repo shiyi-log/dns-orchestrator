@@ -85,11 +85,11 @@ docker compose ps
 
 已有 Caddy 的服务器可使用 [共享入口示例](docker/Caddyfile.example)。创建外部网络 `dns-orchestrator-edge`，仅将 Caddy 和前端加入该网络。在 `.env` 设置 `COMPOSE_FILE=docker-compose.yml:docker/compose.edge.yml`、`DJANGO_ALLOWED_HOSTS=127.0.0.1,localhost,backend,你的域名`、`DJANGO_TRUST_HTTPS_PROXY=true` 和两个安全 Cookie 开关。将示例域名替换为实际地址，校验后重载 Caddy。启用后请从 HTTPS 域名登录。
 
-部署登录和模式切换功能时请使用当前源码构建。选择预构建镜像时需先确认该版本包含所需的功能。可按以下方式设置镜像前缀和版本：
+从 v0.2.2 起，组织仓库发布的镜像包含管理台登录和工作区切换功能。在 `.env` 中设置镜像前缀和版本后，可直接使用预构建镜像。
 
 ```dotenv
-DNS_IMAGE_PREFIX=ghcr.io/shiyi-log/dns-orchestrator
-DNS_VERSION=0.2.0
+DNS_IMAGE_PREFIX=ghcr.io/shiyi-work/dns-orchestrator
+DNS_VERSION=0.2.2
 ```
 
 ```bash
@@ -226,7 +226,7 @@ GitHub Actions CI 会在 pull request、`main` 分支推送和手动 dispatch �
 
 `.github/workflows/release.yml` 是 GitHub Release CD 流程。新版本需在 `pyproject.toml`、`uv.lock`、`frontend/package.json` 和 `frontend/package-lock.json` 中同步版本号，并将标签指向该版本对应的提交。标签格式为 `vMAJOR.MINOR.PATCH`，且必须与 Python 项目版本完全一致，例如版本 `0.2.0` 对应标签 `v0.2.0`。
 
-推送新版本标签后，CD 会先运行完整 CI；通过后构建并推送 `linux/amd64`、`linux/arm64` 的后端和前端 GHCR 镜像，再发布包含源码、`frontend/dist` 和 SHA-256 校验文件的 GitHub Release。也可在 GitHub Actions 中手动指定同一标签补发流程。发布只生成可审计的制品和容器镜像，不会部署到生产服务器，也不会写入 DNS。
+向组织仓库 `shiyi-work/dns-orchestrator` 推送新版本标签后，CD 先运行完整 CI，通过后构建并推送 `linux/amd64`、`linux/arm64` 的后端和前端 GHCR 镜像，再发布包含源码、`frontend/dist` 和 SHA-256 校验文件的 GitHub Release。发布完成后，将主分支、同一标签对象和原始 Release 附件依次同步到个人仓库 `shiyi-log/dns-orchestrator`。个人仓库收到标签时跳过重复构建，仍可手动指定标签补发。发布流程不会部署到生产服务器或写入 DNS。
 
 `CHANGELOG.md` 记录面向用户的版本变化。真实 DNS 提供商的凭证、权限和实际域名操作仍需在各平台完成独立验收；自动化测试使用模拟 API，不代表真实账号或生产域名已验收。
 

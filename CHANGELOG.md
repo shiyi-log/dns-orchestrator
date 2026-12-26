@@ -2,6 +2,23 @@
 
 本文件记录面向用户的版本变化。真实 DNS 提供商的凭证、权限和生产域名操作仍需在对应平台独立验收；自动化测试使用模拟 API，不代表真实账号或生产 DNS 已完成验收。
 
+## [0.2.2] - 2026-12-26
+
+### 安全修复
+
+- 更新 9 个依赖的声明或锁定版本，修复 65 条 Dependabot 告警，涉及 38 份安全公告。其中 3 条严重告警涉及 Vite、AnyIO 和 certifi，19 条高危告警涉及 Django、Django REST framework、cryptography 和 sqlparse。
+- 后端升级至 Django 5.2.20 LTS、Django REST framework 3.18.3 和 cryptography 51.0.1，前端构建工具升级至 Vite 7.3.8。
+
+### 功能和文档
+
+- 新增管理台登录、正式与演示工作区切换、Cloudflare OAuth 授权及刷新令牌管理。
+- 新增 REST API 文档，说明会话认证、CSRF 令牌轮换、工作区校验和 DNS 记录管理。
+
+### 升级说明
+
+- 源码环境需使用 Python 3.11 至 3.13。运行 `uv sync --locked`，在 `frontend` 目录运行 `npm ci`。Docker 后端继续使用 Python 3.12。
+- 从 0.2.1 升级前，请备份 SQLite 数据卷和配置，保留原有 Django 密钥与账号加密密钥，并按 README 配置管理台登录。正式工作区与演示工作区应使用独立的数据卷。
+
 ## [0.2.1] - 2026-11-06
 
 ### 修复
