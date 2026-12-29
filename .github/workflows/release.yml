@@ -22,7 +22,7 @@ jobs:
   prepare:
     name: Validate release identity
     # 个人仓库同步组织仓库的标签及原始附件，避免标签推送触发重复构建。
-    if: github.event_name != 'push' || github.repository != 'shiyi-log/dns-orchestrator'
+    if: github.repository == 'shiyi-work/dns-orchestrator'
     runs-on: ubuntu-latest
     timeout-minutes: 5
     outputs:
@@ -171,6 +171,7 @@ jobs:
             ${{ steps.bundle.outputs.archive }}.sha256
 
   publish:
+    if: github.repository == 'shiyi-work/dns-orchestrator' && (github.event_name == 'push' || github.event_name == 'workflow_dispatch') && (github.ref == 'refs/heads/main' || startsWith(github.ref, 'refs/tags/v'))
     name: Publish GitHub Release
     needs: [prepare, package, images]
     runs-on: ubuntu-latest
