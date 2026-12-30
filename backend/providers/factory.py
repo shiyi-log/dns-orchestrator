@@ -3,7 +3,13 @@ from __future__ import annotations
 import os
 import threading
 import time
+import weakref
+from contextlib import contextmanager
+from dataclasses import dataclass, field
+from typing import Iterator
+
 import httpx
+
 from backend.accounts.models import ProviderAccount
 from .base import DNSProviderAdapter
 from .godaddy import GoDaddyAdapter
@@ -16,43 +22,94 @@ class UnsupportedProviderError(ValueError):
     pass
 
 
+@dataclass(repr=False)
+class _AdapterSlot:
+    version: tuple[str, str, str | None] | None = None
+    adapter: DNSProviderAdapter | None = None
+    lock: threading.Lock = field(default_factory=threading.Lock)
+
+
 class ProviderFactory:
     def __init__(self, repository, demo_mode: bool = False):
         self.repository = repository
         self.demo_mode = demo_mode
-        self._demo_adapters = {}
+        self._adapters: dict[str, _AdapterSlot] = {}
+        self._adapters_guard = threading.Lock()
         self._refresh_locks = {}
         self._refresh_locks_guard = threading.Lock()
 
+    @contextmanager
+    def _locked_slot(self, account_id: str) -> Iterator[_AdapterSlot]:
+        while True:
+            with self._adapters_guard:
+                slot = self._adapters.get(account_id)
+                if slot is None:
+                    slot = self._adapters[account_id] = _AdapterSlot()
+            with slot.lock:
+                # 等锁时旧快照可能已移除了空槽。此处尚未构造客户端或发出请求。
+                with self._adapters_guard:
+                    if self._adapters.get(account_id) is not slot:
+                        continue
+                yield slot
+                return
+
     def for_account(self, account) -> DNSProviderAdapter:
+        account_id = str(account.id)
+        # 其他进程也可能更换凭证。每次都与这次查询到的账号快照匹配。
+        version = (account.provider, account.api_base, getattr(account, "credential_ciphertext", None))
+        with self._locked_slot(account_id) as slot:
+            if slot.adapter is None or slot.version != version:
+                # 快照可能在登记缓存前就已失效。不要让迟到的快照挤掉新连接。
+                if not self.repository.matches_connection(account):
+                    with self._adapters_guard:
+                        if slot.adapter is None and self._adapters.get(account_id) is slot:
+                            del self._adapters[account_id]
+                    raise ValueError("账号信息已变更，请重试")
+                slot.adapter = self._build_adapter(account)
+                slot.version = version
+            with self._adapters_guard:
+                if self._adapters.get(account_id) is not slot:
+                    raise ValueError("账号信息已变更，请重试")
+                return slot.adapter
+
+    def _build_adapter(self, account) -> DNSProviderAdapter:
         if account.provider == "godaddy":
             credentials = self.repository.decrypt(account)
             demo_account = self.demo_mode and credentials.get("token") == "demo-token"
-            if demo_account and str(account.id) in self._demo_adapters:
-                return self._demo_adapters[str(account.id)]
             adapter = GoDaddyAdapter(
                 account,
                 credentials,
                 demo_mode=demo_account,
             )
-            if demo_account:
-                self._demo_adapters[str(account.id)] = adapter
-            return adapter
-        if account.provider == "cloudflare":
+            client = adapter.client.http
+        elif account.provider == "cloudflare":
             credentials = self.repository.decrypt(account)
             if credentials.get("auth_mode") != "oauth":
-                return CloudflareAdapter(account, credentials)
-            return CloudflareAdapter(
-                account,
-                credentials,
-                token_provider=lambda: self._cloudflare_access_token(account),
-            )
-        adapters = {"aliyun": AliyunAdapter, "tencent": TencentAdapter}
-        if account.provider in adapters:
-            return adapters[account.provider](account, self.repository.decrypt(account))
-        raise UnsupportedProviderError(
-            f"Provider '{account.provider}' is not supported"
-        )
+                adapter = CloudflareAdapter(account, credentials)
+            else:
+                adapter = CloudflareAdapter(
+                    account,
+                    credentials,
+                    token_provider=lambda: self._cloudflare_access_token(account),
+                )
+            client = adapter.http
+        else:
+            adapters = {"aliyun": AliyunAdapter, "tencent": TencentAdapter}
+            if account.provider not in adapters:
+                raise UnsupportedProviderError(
+                    f"Provider '{account.provider}' is not supported"
+                )
+            adapter = adapters[account.provider](account, self.repository.decrypt(account))
+            client = adapter.http if account.provider == "aliyun" else adapter.client
+
+        # 正在分页或并发统计的请求仍持有适配器，最后一个引用释放后再关闭连接池。
+        # 回调只绑定 HTTP 客户端，避免反向持有适配器本身。
+        weakref.finalize(adapter, client.close)
+        return adapter
+
+    def invalidate(self, account_id: str) -> None:
+        with self._adapters_guard:
+            self._adapters.pop(str(account_id), None)
 
     def _cloudflare_access_token(self, account) -> str:
         lock = self._refresh_lock(str(account.pk))

@@ -53,6 +53,16 @@ class ProviderAccountRepository:
     def decrypt(self, account: ProviderAccount) -> dict[str, str]:
         return json.loads(decrypt_secret(account.credential_ciphertext, self.encryption_key))
 
+    def matches_connection(self, account: ProviderAccount) -> bool:
+        """只在新建连接池时确认账号仍存在，且连接配置与读出的快照相同。"""
+        return ProviderAccount.objects.filter(
+            pk=account.pk,
+            workspace_id=account.workspace_id,
+            provider=account.provider,
+            api_base=account.api_base,
+            credential_ciphertext=account.credential_ciphertext,
+        ).exists()
+
     def replace_credentials(self, account: ProviderAccount, values: dict[str, str]) -> None:
         account.credential_ciphertext = encrypt_secret(
             json.dumps(values, sort_keys=True),

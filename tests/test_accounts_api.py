@@ -233,11 +233,13 @@ def test_account_response_redacts_credentials_and_verification_updates_status():
     assert verified.json()["zone_count"] >= 1
 
 
-def test_renaming_account_preserves_credentials_and_replacing_them_resets_verification():
+def test_renaming_account_preserves_credentials_and_replacing_them_resets_verification(django_assert_num_queries):
     client = account_client()
     account = create_account(client, "原名称")
     stored = ProviderAccount.objects.get(pk=account["id"])
     original_ciphertext = stored.credential_ciphertext
+    factory = services_module.account_service.factory
+    cached_adapter = factory.for_account(stored)
 
     renamed = client.patch(
         f"/api/accounts/{account['id']}", {"display_name": "新名称"}, format="json"
@@ -247,6 +249,9 @@ def test_renaming_account_preserves_credentials_and_replacing_them_resets_verifi
     assert renamed.status_code == 200
     assert renamed.json()["display_name"] == "新名称"
     assert stored.credential_ciphertext == original_ciphertext
+    with django_assert_num_queries(0):
+        assert factory.for_account(stored) is cached_adapter
+    old_snapshot = ProviderAccount.objects.get(pk=stored.pk)
 
     replaced = client.patch(
         f"/api/accounts/{account['id']}",
@@ -259,6 +264,23 @@ def test_renaming_account_preserves_credentials_and_replacing_them_resets_verifi
     assert stored.credential_ciphertext != original_ciphertext
     assert stored.status == "unknown"
     assert "credential" not in replaced.json()
+    refreshed_adapter = factory.for_account(stored)
+    assert refreshed_adapter is not cached_adapter
+    with pytest.raises(ValueError, match="账号信息已变更"):
+        factory.for_account(old_snapshot)
+    with django_assert_num_queries(0):
+        assert factory.for_account(stored) is refreshed_adapter
+
+
+def test_snapshot_loaded_before_account_deletion_cannot_repopulate_the_cache():
+    client = account_client()
+    account = create_account(client, "待删除")
+    service = services_module.account_service
+    snapshot = service._get_account(account["id"])
+    assert client.delete(f"/api/accounts/{account['id']}").status_code == 204
+
+    with pytest.raises(ValueError, match="账号信息已变更"):
+        service.factory.for_account(snapshot)
 
 
 def test_default_switch_and_account_scoped_records_are_isolated():

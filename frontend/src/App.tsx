@@ -160,6 +160,14 @@ function Dashboard({ session, initialPage, onSessionChange, onDemoExit }: Dashbo
     return matchesSearch && (typeFilter === 'ALL' || record.type === typeFilter)
   }), [records, search, typeFilter])
 
+  const recordTypeCounts = useMemo(() => records.reduce<Record<string, number>>((counts, record) => {
+    counts[record.type] = (counts[record.type] ?? 0) + 1
+    return counts
+  }, {}), [records])
+  const providerNames = useMemo(() => new Map(providers.map((provider) => [provider.id, provider.name])), [providers])
+  const accountNames = useMemo(() => new Map(accounts.map((account) => [account.id, account.display_name])), [accounts])
+  const accountProviders = useMemo(() => new Map(accounts.map((account) => [account.id, account.provider])), [accounts])
+
   const selectDomain = (domainKey: string) => {
     setSelectedDomainKey(domainKey)
     setPage('records')
@@ -319,11 +327,14 @@ function Dashboard({ session, initialPage, onSessionChange, onDemoExit }: Dashbo
     accounts: demoMode ? '退出演示模式后即可连接 DNS 提供商。' : '连接 DNS 提供商，集中管理你的域名。',
   }
   const connection = accountConnection(selectedAccount?.status)
-  const providerName = providers.find((provider) => provider.id === (selectedDomainInfo?.provider_id ?? selectedAccount?.provider))?.name ?? 'DNS 提供商'
+  const selectedProviderId = selectedDomainInfo?.provider_id ?? selectedAccount?.provider
+  const providerName = selectedProviderId ? providerNames.get(selectedProviderId) ?? 'DNS 提供商' : 'DNS 提供商'
   const recordTypes = [...new Set(records.map((record) => record.type))]
   const domainOwnerLabel = (domain: DomainSummary) => {
-    const provider = providers.find((item) => item.id === (domain.provider_id ?? accounts.find((account) => account.id === domain.account_id)?.provider))?.name
-    return [provider, domain.account_name].filter(Boolean).join(' · ') || provider || 'GoDaddy'
+    const providerId = domain.provider_id ?? (domain.account_id ? accountProviders.get(domain.account_id) : undefined)
+    const provider = providerId ? providerNames.get(providerId) : undefined
+    const accountName = domain.account_name || (domain.account_id ? accountNames.get(domain.account_id) : undefined)
+    return [provider, accountName].filter(Boolean).join(' · ') || provider || 'GoDaddy'
   }
   const domainCards = (items: DomainSummary[]) => items.map((domain) => {
     const state = domainConnection(domain.status)
@@ -382,7 +393,7 @@ function Dashboard({ session, initialPage, onSessionChange, onDemoExit }: Dashbo
               <span className="zone-icon"><Icon name="globe" size={30} /></span>
               <div className="zone-copy"><span className="zone-label">当前管理域名</span><div className="zone-select-wrap"><select value={selectedDomainKey} onChange={(event) => selectDomain(event.target.value)} aria-label="选择域名" disabled={!visibleDomains.length}>{!visibleDomains.length && <option value="">尚未选择域名</option>}{visibleDomains.map((domain) => <option key={accountDomainKey(domain)} value={accountDomainKey(domain)}>{domain.domain}{domain.account_name ? ` · ${domain.account_name}` : ''}</option>)}</select><Icon name="chevron-down" size={18} /></div><span className="zone-provider"><Icon name="server" size={13} />{providerName}<span className="context-dot" />{selectedAccount?.display_name ?? '尚未连接账号'}</span></div>
             </div>
-            <div className="zone-record-summary"><span className="zone-record-number">{loading ? '—' : records.length}<small>条解析记录</small></span><div className="type-distribution" aria-label="记录类型分布">{recordTypes.length ? recordTypes.map((type) => <span key={type} className={`distribution-segment type-${type.toLowerCase()}`} style={{ flex: records.filter((record) => record.type === type).length }} title={`${type}：${records.filter((record) => record.type === type).length} 条`} />) : <span className="distribution-segment" />}</div><span className="zone-types">{recordTypes.length ? recordTypes.join(' / ') : '选择域名后查看记录'}</span></div>
+            <div className="zone-record-summary"><span className="zone-record-number">{loading ? '—' : records.length}<small>条解析记录</small></span><div className="type-distribution" aria-label="记录类型分布">{recordTypes.length ? recordTypes.map((type) => <span key={type} className={`distribution-segment type-${type.toLowerCase()}`} style={{ flex: recordTypeCounts[type] }} title={`${type}：${recordTypeCounts[type]} 条`} />) : <span className="distribution-segment" />}</div><span className="zone-types">{recordTypes.length ? recordTypes.join(' / ') : '选择域名后查看记录'}</span></div>
           </section>}
 
           {page === 'overview' && <>

@@ -1,6 +1,8 @@
 from __future__ import annotations
 
 import json
+from concurrent.futures import ThreadPoolExecutor
+from threading import Barrier, get_ident
 from types import SimpleNamespace
 
 import httpx
@@ -8,6 +10,7 @@ import pytest
 
 from backend.providers.base import DNSRecordDraft, Zone
 from backend.providers.cloudflare import CloudflareAdapter
+from backend.providers.errors import ProviderAPIError
 
 
 def cloudflare_response(result, *, page=1, total_pages=1):
@@ -55,6 +58,98 @@ def test_lists_all_zones_and_record_counts_across_pages():
     assert [request.url.params["page"] for request in zone_requests] == ["1", "2"]
     assert zone_requests[0].url.params["account.id"] == "account-123"
     assert zone_requests[0].headers["Authorization"] == "Bearer cf-test-token"
+
+
+def test_zone_counts_run_in_ordered_batches_and_refresh_oauth_on_the_request_thread():
+    owner = get_ident()
+    workers = Barrier(4, timeout=5)
+    zones = [{"id": str(i), "name": f"{i}.example.org"} for i in range(5)]
+    tokens = iter(["zones", "first-batch", "second-batch"])
+
+    def token_provider():
+        assert get_ident() == owner
+        return next(tokens)
+
+    def handler(request):
+        if request.url.path.endswith("/zones"):
+            assert request.headers["Authorization"] == "Bearer zones"
+            return httpx.Response(200, json=cloudflare_response(zones))
+        index = int(request.url.path.split("/")[-2])
+        if index < 4:
+            assert request.headers["Authorization"] == "Bearer first-batch"
+            workers.wait()
+        else:
+            assert request.headers["Authorization"] == "Bearer second-batch"
+        return httpx.Response(200, json=cloudflare_response([{"id": "r"}] * index))
+
+    adapter = make_adapter(handler)
+    adapter.token_provider = token_provider
+    result = adapter.list_zones()
+    assert [(zone.id, zone.record_count) for zone in result] == [(str(i), i) for i in range(5)]
+
+
+def test_only_unfinished_zones_use_a_refreshed_oauth_token_on_later_pages():
+    owner = get_ident()
+    tokens = iter(["initial", "initial", "refreshed"])
+    seen = []
+
+    def token_provider():
+        assert get_ident() == owner
+        return next(tokens)
+
+    def handler(request):
+        if request.url.path.endswith("/zones"):
+            return httpx.Response(200, json=cloudflare_response([
+                {"id": "long", "name": "many.example.org"}, {"id": "short", "name": "one.example.org"},
+            ]))
+        zone = request.url.path.split("/")[-2]
+        page = int(request.url.params["page"])
+        seen.append((zone, page))
+        if page == 2 and request.headers["Authorization"] != "Bearer refreshed":
+            return httpx.Response(401, json={"success": False, "errors": [{"message": "expired"}]})
+        return httpx.Response(200, json=cloudflare_response(
+            [{"id": f"r{page}"}], page=page, total_pages=2 if zone == "long" else 1,
+        ))
+
+    adapter = make_adapter(handler)
+    adapter.token_provider = token_provider
+    assert [zone.record_count for zone in adapter.list_zones()] == [2, 1]
+    assert sorted(seen) == [("long", 1), ("long", 2), ("short", 1)]
+
+
+def test_failed_zone_count_stops_before_submitting_the_next_batch():
+    requested = []
+
+    def handler(request):
+        if request.url.path.endswith("/zones"):
+            zones = [{"id": str(i), "name": f"{i}.example.org"} for i in range(10)]
+            return httpx.Response(200, json=cloudflare_response(zones))
+        requested.append(int(request.url.path.split("/")[-2]))
+        return httpx.Response(403, json={"success": False, "errors": [{"message": "denied"}]})
+
+    with pytest.raises(ProviderAPIError, match="denied"):
+        make_adapter(handler).list_zones()
+    assert requested and max(requested) < 4
+
+
+def test_concurrent_oauth_errors_redact_the_token_used_for_each_request():
+    workers = Barrier(2, timeout=5)
+    tokens = iter(["mock-first-access", "mock-second-access"])
+
+    def handler(request):
+        token = request.headers["Authorization"].removeprefix("Bearer ")
+        workers.wait()
+        return httpx.Response(403, json={"success": False, "errors": [{"message": f"denied {token}"}]})
+
+    adapter = make_adapter(handler)
+    adapter.token_provider = lambda: next(tokens)
+    with ThreadPoolExecutor(max_workers=2) as executor:
+        status = executor.submit(adapter.verify_connection)
+        records = executor.submit(adapter.list_records, Zone(id="z", name="example.com"))
+        with pytest.raises(ProviderAPIError) as exc:
+            records.result(timeout=10)
+        assert str(exc.value) == "denied [REDACTED]"
+        assert status.result(timeout=10).error == "denied [REDACTED]"
 
 
 def test_verifies_token_with_read_only_zone_request():

@@ -49,6 +49,86 @@ test('account record writes retain provider fields for create and update', async
   }
 })
 
+test('concurrent writes share one CSRF token request', async () => {
+  const originalFetch = globalThis.fetch
+  let csrfRequests = 0
+  globalThis.fetch = async (input, options) => {
+    const url = String(input)
+    if (url.endsWith('/auth/logout')) return new Response(null, { status: 204 })
+    if (url.endsWith('/csrf')) {
+      csrfRequests += 1
+      return Response.json({ csrf_token: 'csrf-shared' })
+    }
+    assert.equal(new Headers(options?.headers).get('X-CSRFToken'), 'csrf-shared')
+    return Response.json({ id: 'account-1', display_name: '生产账号' })
+  }
+  try {
+    await api.logout()
+    // 单独运行时，登出本身也会请求一次令牌。只统计接下来的并发写入。
+    csrfRequests = 0
+    await Promise.all([
+      api.updateAccount('account-1', { display_name: '生产账号' }),
+      api.updateAccount('account-2', { display_name: '备用账号' }),
+    ])
+    assert.equal(csrfRequests, 1)
+  } finally {
+    globalThis.fetch = originalFetch
+  }
+})
+
+test('获取 CSRF 令牌失败时取消并发写入，下一次操作可以重新获取', async (t) => {
+  const { api: client } = await import('../src/api.ts?csrf-failure')
+  let attempts = 0
+  let writes = 0
+  t.mock.method(globalThis, 'fetch', async (input: string, options?: RequestInit) => {
+    if (input.endsWith('/csrf')) {
+      attempts += 1
+      if (attempts === 1) throw new Error('offline')
+      if (attempts === 2) return new Response(null, { status: 503 })
+      if (attempts === 3) return Response.json({ csrf_token: '  ' })
+      if (attempts === 4) return new Response('invalid JSON')
+      return Response.json({ csrf_token: 'ready' })
+    }
+    writes += 1
+    assert.equal(new Headers(options?.headers).get('X-CSRFToken'), 'ready')
+    return Response.json({})
+  })
+
+  await Promise.all([
+    assert.rejects(client.verifyAccount('a'), /offline/),
+    assert.rejects(client.verifyAccount('b'), /offline/),
+  ])
+  assert.equal(attempts, 1)
+  for (let i = 0; i < 3; i++) await assert.rejects(client.verifyAccount('a'), /CSRF/)
+  assert.equal(writes, 0)
+  await client.verifyAccount('b')
+  assert.equal(writes, 1)
+  assert.equal(attempts, 5)
+})
+
+test('过期的 CSRF 响应不能覆盖新令牌或继续发出旧写入', async (t) => {
+  const { api: client } = await import('../src/api.ts?csrf-stale')
+  let finish!: (response: Response) => void
+  const pending = new Promise<Response>((resolve) => { finish = resolve })
+  let attempts = 0
+  const tokens: Array<string | null> = []
+  t.mock.method(globalThis, 'fetch', async (input: string, options?: RequestInit) => {
+    if (input.endsWith('/csrf')) return ++attempts === 1 ? pending : Response.json({ csrf_token: 'new' })
+    if (input.endsWith('/accounts')) return Response.json({ detail: 'forbidden' }, { status: 403 })
+    tokens.push(new Headers(options?.headers).get('X-CSRFToken'))
+    return Response.json({})
+  })
+
+  const first = client.verifyAccount('a')
+  await assert.rejects(client.listAccounts(), /forbidden/)
+  await client.verifyAccount('b')
+  finish(Response.json({ csrf_token: 'old' }))
+  await assert.rejects(first, /会话已变更/)
+  await client.verifyAccount('c')
+  assert.deepEqual(tokens, ['new', 'new'])
+  assert.equal(attempts, 2)
+})
+
 test('authentication requests use the session cookie and CSRF token', async () => {
   const originalFetch = globalThis.fetch
   const requests: Array<{ url: string, method: string, csrf: string | undefined, credentials: RequestCredentials | undefined }> = []
