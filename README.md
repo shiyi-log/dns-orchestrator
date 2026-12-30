@@ -89,7 +89,7 @@ docker compose ps
 
 ```dotenv
 DNS_IMAGE_PREFIX=ghcr.io/shiyi-work/dns-orchestrator
-DNS_VERSION=0.2.2
+DNS_VERSION=0.2.3
 ```
 
 ```bash

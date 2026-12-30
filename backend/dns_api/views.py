@@ -17,7 +17,7 @@ from django.db import DatabaseError
 from django.middleware.csrf import get_token, rotate_token
 
 from backend.app.godaddy_client import GoDaddyAPIError
-from backend.providers.factory import UnsupportedProviderError
+from backend.providers.factory import AccountUnavailableError, UnsupportedProviderError
 from .auth import auth_configured, auth_response, authenticate, current_user, parse_json_body, user_payload
 from .account_serializers import AccountCreateSerializer, AccountRecordSerializer, AccountSummarySerializer, AccountUpdateSerializer
 from .account_service import PROVIDER_METADATA
@@ -235,6 +235,8 @@ def domains(request):
                 for zone in zones
             ])
         return Response([item.model_dump() for item in services.service.list_domains()])
+    except AccountUnavailableError as exc:
+        return _account_error_response(exc)
     except GoDaddyAPIError as exc:
         return _error_response(exc)
 

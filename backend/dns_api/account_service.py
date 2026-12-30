@@ -11,7 +11,7 @@ from backend.app.crypto import CredentialError
 from backend.app.demo_data import demo_domains
 from backend.app.models import ActivityEntry
 from backend.providers.base import DNSRecord, DNSRecordDraft, ProviderStatus, Zone
-from backend.providers.factory import ProviderFactory, UnsupportedProviderError
+from backend.providers.factory import AccountUnavailableError, ProviderFactory, UnsupportedProviderError
 
 
 PROVIDER_METADATA = [
@@ -214,7 +214,7 @@ class AccountService:
         try:
             return ProviderAccount.objects.get(id=account_id, workspace=workspace)
         except ProviderAccount.DoesNotExist as exc:
-            raise ValueError("account was not found") from exc
+            raise AccountUnavailableError("account was not found") from exc
 
     def _zone(self, account_id: str, zone_name: str) -> Zone:
         for zone in self.list_zones(account_id):

@@ -22,6 +22,10 @@ class UnsupportedProviderError(ValueError):
     pass
 
 
+class AccountUnavailableError(ValueError):
+    """The selected account has changed or no longer exists."""
+
+
 @dataclass(repr=False)
 class _AdapterSlot:
     version: tuple[str, str, str | None] | None = None
@@ -55,21 +59,22 @@ class ProviderFactory:
 
     def for_account(self, account) -> DNSProviderAdapter:
         account_id = str(account.id)
-        # 其他进程也可能更换凭证。每次都与这次查询到的账号快照匹配。
         version = (account.provider, account.api_base, getattr(account, "credential_ciphertext", None))
         with self._locked_slot(account_id) as slot:
-            if slot.adapter is None or slot.version != version:
-                # 快照可能在登记缓存前就已失效。不要让迟到的快照挤掉新连接。
-                if not self.repository.matches_connection(account):
+            # 其他进程可能已修改或删除账号，即使命中缓存也要检查当前快照。
+            if not self.repository.matches_connection(account):
+                # 迟到的旧快照不能淘汰已换新的连接池。
+                if slot.adapter is None or slot.version == version:
                     with self._adapters_guard:
-                        if slot.adapter is None and self._adapters.get(account_id) is slot:
+                        if self._adapters.get(account_id) is slot:
                             del self._adapters[account_id]
-                    raise ValueError("账号信息已变更，请重试")
+                raise AccountUnavailableError("账号信息已变更，请重试")
+            if slot.adapter is None or slot.version != version:
                 slot.adapter = self._build_adapter(account)
                 slot.version = version
             with self._adapters_guard:
                 if self._adapters.get(account_id) is not slot:
-                    raise ValueError("账号信息已变更，请重试")
+                    raise AccountUnavailableError("账号信息已变更，请重试")
                 return slot.adapter
 
     def _build_adapter(self, account) -> DNSProviderAdapter:

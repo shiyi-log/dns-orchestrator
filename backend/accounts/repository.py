@@ -54,7 +54,7 @@ class ProviderAccountRepository:
         return json.loads(decrypt_secret(account.credential_ciphertext, self.encryption_key))
 
     def matches_connection(self, account: ProviderAccount) -> bool:
-        """只在新建连接池时确认账号仍存在，且连接配置与读出的快照相同。"""
+        """在创建或复用连接池前确认账号仍存在且连接配置与快照相同。"""
         return ProviderAccount.objects.filter(
             pk=account.pk,
             workspace_id=account.workspace_id,
