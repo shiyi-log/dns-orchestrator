@@ -32,12 +32,15 @@ async function request<T>(path: string, options?: RequestInit): Promise<T> {
     }
     if (csrfRequest !== pending) throw new Error('会话已变更，请重新操作')
   }
+  const sentCsrfRequest = csrfRequest
   const response = await fetch(`${API_BASE}${path}`, {
     ...options,
     credentials: 'include',
     headers,
   })
-  if (path === '/auth/login' || path === '/auth/logout' || path === '/auth/mode' || response.status === 403) {
+  // 成功切换会话时始终清空令牌。迟到的 403 只能使发出请求时的令牌失效。
+  const sessionChanged = response.ok && (path === '/auth/login' || path === '/auth/logout' || path === '/auth/mode')
+  if (sessionChanged || (response.status === 403 && csrfRequest === sentCsrfRequest)) {
     csrfRequest = null
   }
   if (!response.ok) {

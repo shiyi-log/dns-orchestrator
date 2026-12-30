@@ -129,6 +129,36 @@ test('过期的 CSRF 响应不能覆盖新令牌或继续发出旧写入', async
   assert.equal(attempts, 2)
 })
 
+test('迟到的旧令牌 403 不会取消正在获取新令牌的写入', async (t) => {
+  const { api: client } = await import('../src/api.ts?csrf-late-forbidden')
+  const late = Promise.withResolvers<Response>()
+  const refresh = Promise.withResolvers<Response>()
+  let attempts = 0
+  const tokens: Array<string | null> = []
+  t.mock.method(globalThis, 'fetch', async (input: string, options?: RequestInit) => {
+    if (input.endsWith('/csrf')) {
+      return ++attempts === 1 ? Response.json({ csrf_token: 'old' }) : refresh.promise
+    }
+    tokens.push(new Headers(options?.headers).get('X-CSRFToken'))
+    if (input.endsWith('/a/verify')) return Response.json({ detail: 'first' }, { status: 403 })
+    if (input.endsWith('/b/verify')) return late.promise
+    return Response.json({})
+  })
+
+  const first = client.verifyAccount('a')
+  const second = client.verifyAccount('b')
+  await assert.rejects(first, /first/)
+  const retry = client.verifyAccount('c')
+  assert.equal(attempts, 2)
+  late.resolve(Response.json({ detail: 'second' }, { status: 403 }))
+  await assert.rejects(second, /second/)
+  refresh.resolve(Response.json({ csrf_token: 'new' }))
+  await retry
+  await client.verifyAccount('d')
+  assert.deepEqual(tokens, ['old', 'old', 'new', 'new'])
+  assert.equal(attempts, 2)
+})
+
 test('authentication requests use the session cookie and CSRF token', async () => {
   const originalFetch = globalThis.fetch
   const requests: Array<{ url: string, method: string, csrf: string | undefined, credentials: RequestCredentials | undefined }> = []
